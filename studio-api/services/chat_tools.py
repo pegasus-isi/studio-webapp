@@ -427,8 +427,11 @@ async def _explain_waiting(run_dir: str) -> str:
             "'held' lists held jobs (code, summary, hold_reason, suggestions)."
             " 'idle' explains queued jobs: 'mismatches' are jobs asking for"
             " more than any slot has; 'pool' is null when the pool was not"
-            " queried. 'not_checked' names sources that could not be read, so"
-            " an empty 'held' there means unknown, not none."
+            " queried. 'idle' is null once the workflow has ended"
+            " ('workflow_state' WORKFLOW_TERMINATED): nothing is waiting, and"
+            " a failed run's jobs are in 'failed'. 'not_checked' names sources"
+            " that could not be read, so an empty 'held' there means unknown,"
+            " not none."
         ),
         "starting": "The run is too new to have recorded state; try again shortly.",
         "unavailable": (

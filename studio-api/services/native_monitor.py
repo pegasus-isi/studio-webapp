@@ -25,6 +25,18 @@ and this module depends on:
 - The document's ``stall`` section is not passed on. Its one-shot assessment
   called a healthy job stalled after 60 s and a dead workflow not stalled.
 
+And what a run against a live two-worker pool (HTCondor 26.0.1) added:
+
+- ``summary.job_counts`` is the stampede DB's view, so it counts a held job as
+  running until the hold reaches the job log: still so three minutes after a
+  ``condor_hold``, beside a finding naming that job as held. Newer builds also
+  give ``observed_job_counts``, which has the scheduler's view folded in, and
+  that is what is reported when present.
+- The why-idle section is not passed on for a workflow that has ended. A failed
+  run's cleanup job is never submitted, and the tool reports it as "waiting on
+  DAG dependencies" that "DAGMan will submit", which is advice to wait for
+  something that cannot happen.
+
 The tool is absent from every image until the upstream merge reaches the
 Pegasus development channel, and an older build has no ``--json``; both read
 as "unavailable" and nothing here runs.
@@ -215,6 +227,29 @@ def _idle(why_idle: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _counts(summary: dict[str, Any]) -> dict[str, Any]:
+    """Job counts, preferring the ones that agree with the hold findings.
+
+    The observed counts are laid over the DB's rather than replacing them: they
+    have no ``compute`` total, and an older build has no observed counts at all.
+    """
+    counts = summary.get("job_counts")
+    observed = summary.get("observed_job_counts")
+    merged: dict[str, Any] = dict(counts) if isinstance(counts, dict) else {}
+    if isinstance(observed, dict):
+        merged.update(observed)
+    return merged
+
+
+def _ended(summary: dict[str, Any]) -> bool:
+    """Whether the workflow is over, so nothing in it is waiting for anything.
+
+    A restarted workflow goes back to ``WORKFLOW_STARTED``, so this is the
+    current attempt's state and not "has ever ended".
+    """
+    return summary.get("workflow_state") == "WORKFLOW_TERMINATED"
+
+
 def reduce(doc: Any) -> dict[str, Any]:
     """Turn one ``pegasus-monitor --json`` document into what Studio shows.
 
@@ -246,7 +281,8 @@ def reduce(doc: Any) -> dict[str, Any]:
             }
         return _error(code, str(error.get("message") or code))
 
-    summary = doc.get("summary") or {}
+    summary = doc.get("summary")
+    summary = summary if isinstance(summary, dict) else {}
     diagnostics = doc.get("diagnostics") or {}
     findings = [f for f in (diagnostics.get("findings") or []) if isinstance(f, dict)]
     held = [_finding(f) for f in findings if f.get("category") == "held"]
@@ -266,14 +302,16 @@ def reduce(doc: Any) -> dict[str, Any]:
         "state": "ok",
         "generated_at": doc.get("generated_at"),
         "workflow_state": summary.get("workflow_state"),
-        "counts": summary.get("job_counts") or {},
+        "counts": _counts(summary),
         "held": held[:_MAX_FINDINGS],
         "failed": failed[:_MAX_FINDINGS],
         "findings_omitted": max(0, len(held) - _MAX_FINDINGS)
         + max(0, len(failed) - _MAX_FINDINGS),
         # False means the analysis did not run, not that it found nothing.
         "diagnosis_available": bool(diagnostics.get("available")),
-        "idle": _idle(doc.get("why_idle")),
+        # None for a workflow that has ended as well as for one the tool could
+        # not explain; `workflow_state` tells the two apart.
+        "idle": None if _ended(summary) else _idle(doc.get("why_idle")),
         "not_checked": not_checked,
     }
 
