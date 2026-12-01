@@ -91,6 +91,46 @@ def test_combined_call_reports_the_hold_and_why_the_other_job_is_idle():
     assert result["not_checked"] == []
 
 
+def test_counts_agree_with_the_hold_findings_when_the_tool_observed_the_queue():
+    """Three minutes after a condor_hold the DB still counted the job as running."""
+    doc = _doc("live-held-observed-counts.json")
+    assert doc["summary"]["job_counts"]["held"] == 0  # the DB's view
+    assert doc["summary"]["job_counts"]["running"] == 1
+
+    result = native_monitor.reduce(doc)
+    assert [h["job_id"] for h in result["held"]] == ["sleeper_hold_me"]
+    assert result["counts"]["held"] == 1
+    assert result["counts"]["running"] == 0
+    # Kept from the DB's counts, which is the only place it appears.
+    assert result["counts"]["compute"] == 2
+
+
+def test_an_older_build_without_observed_counts_reports_the_dbs():
+    doc = _doc("diagnose-held-before-db.json")
+    assert "observed_job_counts" not in doc["summary"]
+    assert native_monitor.reduce(doc)["counts"] == doc["summary"]["job_counts"]
+
+
+def test_an_ended_workflow_is_not_told_its_jobs_are_waiting():
+    """The cleanup job of a failed run is never submitted, whatever the tool says."""
+    doc = _doc("live-failed-terminated.json")
+    assert doc["summary"]["workflow_state"] == "WORKFLOW_TERMINATED"
+    assert doc["why_idle"]["unsubmitted_jobs"] == 1
+    assert any("DAGMan will submit" in s for s in doc["why_idle"]["suggestions"])
+
+    result = native_monitor.reduce(doc)
+    assert result["state"] == "ok"
+    assert result["idle"] is None
+    assert [f["job_id"] for f in result["failed"]] == ["falser_fails"]
+    assert result["counts"]["failed"] == 1
+
+
+def test_a_running_workflow_keeps_its_idle_section():
+    result = native_monitor.reduce(_doc("live-held-observed-counts.json"))
+    assert result["workflow_state"] == "WORKFLOW_STARTED"
+    assert [m["job_id"] for m in result["idle"]["mismatches"]] == ["sleeper_too_big"]
+
+
 def test_stall_is_not_passed_on():
     """Its one-shot assessment was wrong in both directions in the trial."""
     doc = _doc("diagnose-why-idle-held-idle.json")
