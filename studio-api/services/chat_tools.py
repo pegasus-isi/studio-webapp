@@ -110,7 +110,9 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": (
                             "Only jobs with this status: pending, queued,"
-                            " held, running, succeeded or failed (optional)"
+                            " held, running, succeeded, failed, or unfinished"
+                            " (left without a result when the run ended)"
+                            " (optional)"
                         ),
                     },
                 },

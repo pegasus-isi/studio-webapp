@@ -69,6 +69,9 @@ const STATUS_STYLE: Record<string, { bg: string; border: string; fg: string }> =
   succeeded: TONE_HEX.ok,
   failed: TONE_HEX.error,
   held: { ...TONE_HEX.warn, border: "#b45309" }, // amber-700
+  // Left without a result when the run ended. Grey like "not started", since
+  // nothing is going to happen to it, with a darker border to tell them apart.
+  unfinished: { ...TONE_HEX.off, border: "#64748b" }, // slate-500
 };
 
 // File nodes are not steps and have no run state: a pill in neutral grey, or
@@ -107,6 +110,7 @@ const STATUS_PRECEDENCE = [
   "running",
   "queued",
   "pending",
+  "unfinished",
   "unsubmitted",
   "succeeded",
 ];
@@ -120,6 +124,7 @@ const STATUS_WORD: Record<string, string> = {
   pending: "pending",
   queued: "queued",
   unsubmitted: "not started",
+  unfinished: "did not finish",
 };
 
 /** One drawn node: either a single job, or a collapsed fan-out of them. */

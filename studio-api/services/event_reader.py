@@ -167,9 +167,15 @@ _QUEUED = frozenset({
 #: ``held`` is one HTCondor has stopped until someone acts. The run header's
 #: counts (workflow_detail) are sums over these, so the two cannot disagree:
 #: they did when SUBMIT and JOB_HELD were labelled "running" here and counted
-#: as queued there. The DAG viewer, lib/tone.ts and lib/vocabulary.ts in
-#: studio-web know all six; a value added here needs adding there.
-JOB_STATUSES = ("pending", "queued", "held", "running", "succeeded", "failed")
+#: as queued there. ``unfinished`` is any of the first four once the run has
+#: ended (see _settle()). The DAG viewer, lib/tone.ts and lib/vocabulary.ts in
+#: studio-web know all seven; a value added here needs adding there.
+JOB_STATUSES = (
+    "pending", "queued", "held", "running", "succeeded", "failed", "unfinished",
+)
+
+#: The statuses only a run that is still going can have.
+_LIVE = frozenset({"pending", "queued", "held", "running"})
 
 
 def _job_status(state: str | None, exitcode: Any) -> str:
@@ -189,6 +195,32 @@ def _job_status(state: str | None, exitcode: Any) -> str:
     if s == "JOB_HELD":
         return "held"
     return "pending"
+
+
+def _ended(status: str) -> bool:
+    """True for a workflow status that says the run is over.
+
+    Taken from workflow_status() so the roster and the run's status cannot
+    disagree. A restarted run that is going again (STARTED after TERMINATED)
+    has no workflow_end event from the stampede reader, reads "running" and
+    keeps its live labels.
+    """
+    return status in ("succeeded", "failed")
+
+
+def _settle(job_list: list[dict[str, Any]]) -> None:
+    """Relabel what an ended run left behind as ``unfinished``.
+
+    monitord records what happened to a job, not what did not: a job removed
+    from the queue with its workflow keeps EXECUTE or SUBMIT as its last
+    state for good, and one DAGMan never released has no state at all. Read
+    as they stand, a run removed by hand showed "failed" over "1 running,
+    2 queued", and a failed run kept its never-submitted cleanup job as
+    "1 queued", days after anything could run.
+    """
+    for j in job_list:
+        if j["status"] in _LIVE:
+            j["status"] = "unfinished"
 
 
 def workflow_status(events: list[dict[str, Any]]) -> str:
@@ -294,7 +326,10 @@ def jobs(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["stderr"] = ev["stderr"]
         entry["status"] = _job_status(entry["state"], entry["exitcode"])
 
-    return [roster[k] for k in order]
+    job_list = [roster[k] for k in order]
+    if _ended(workflow_status(events)):
+        _settle(job_list)
+    return job_list
 
 
 def workflow_detail(events: list[dict[str, Any]]) -> dict[str, Any]:
@@ -325,13 +360,18 @@ def workflow_detail(events: list[dict[str, Any]]) -> dict[str, Any]:
     running = min(
         unfinished, sum(1 for j in job_list if j["status"] == "running")
     )
+    # Once the run has ended nothing is running or queued (jobs() has already
+    # relabelled the rows); what is left over is counted as unfinished, so
+    # the four counts and this one still add up to the total.
+    ended = _ended(status)
 
     return {
         "status": status,
         "total_jobs": total,
         "completed_jobs": done,
         "failed_jobs": failed,
-        "running_jobs": running,
-        "queued_jobs": unfinished - running,
+        "running_jobs": 0 if ended else running,
+        "queued_jobs": 0 if ended else unfinished - running,
+        "unfinished_jobs": unfinished if ended else 0,
         "exec_site": None,
     }

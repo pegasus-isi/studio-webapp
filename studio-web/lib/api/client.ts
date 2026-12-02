@@ -356,6 +356,8 @@ export interface WorkflowRun {
   failed_jobs: number;
   running_jobs?: number;
   queued_jobs?: number;
+  /** Steps left without a result when the run ended; 0 while it is going. */
+  unfinished_jobs?: number;
   exec_site: string | null;
   created_at: string;
   updated_at: string;

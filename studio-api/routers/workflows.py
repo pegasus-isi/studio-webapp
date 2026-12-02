@@ -153,6 +153,7 @@ async def list_workflows() -> WorkflowListResponse:
             failed_jobs=detail.get("failed_jobs", 0),
             running_jobs=detail.get("running_jobs", 0),
             queued_jobs=detail.get("queued_jobs", 0),
+            unfinished_jobs=detail.get("unfinished_jobs", 0),
             exec_site=detail.get("exec_site"),
             created_at=run.get("timestamp") or "",
             updated_at="",
@@ -1119,7 +1120,9 @@ def _derive_workflow_status(nodes: list[dict]) -> str | None:
         return None
     if statuses & {"pending", "queued", "running", "held"}:
         return "running"
-    if "failed" in statuses:
+    # "unfinished" is only given to a step once its run has ended, and a run
+    # that ended with steps left over did not succeed.
+    if statuses & {"failed", "unfinished"}:
         return "failed"
     if statuses <= {"succeeded"}:
         return "succeeded"

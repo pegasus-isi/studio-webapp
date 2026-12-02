@@ -38,6 +38,7 @@ async def get_workflow_detail(run_dir: str) -> dict[str, Any]:
             "failed_jobs": 0,
             "running_jobs": 0,
             "queued_jobs": 0,
+            "unfinished_jobs": 0,
             "exec_site": None,
         }
     detail = event_detail(events)
@@ -125,6 +126,7 @@ async def _poll_detail(run_dir: str) -> AsyncGenerator[dict[str, Any], None]:
                 "failed_jobs": stats.get("failed_jobs", 0),
                 "running_jobs": stats.get("running_jobs", 0),
                 "queued_jobs": stats.get("queued_jobs", 0),
+                "unfinished_jobs": stats.get("unfinished_jobs", 0),
             }
             prev_stats = stats
 

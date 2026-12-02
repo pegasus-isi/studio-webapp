@@ -129,8 +129,9 @@ def test_stampede_fallback_reconstructs_jobs_and_status(tmp_path):
     assert succeeded["site"] == "local"
     assert succeeded["duration"] == 1.5
     assert succeeded["stderr"] is None
-    # Jobs that never ran stay pending (DAG would render them gray).
-    assert by_name["cleanup_a"]["status"] == "pending"
+    # Jobs that never ran are unfinished, not pending: the run has ended, so
+    # nothing is waiting any more (DAG still renders them gray).
+    assert by_name["cleanup_a"]["status"] == "unfinished"
 
     detail = event_reader.workflow_detail(events)
     assert detail["status"] == "failed"

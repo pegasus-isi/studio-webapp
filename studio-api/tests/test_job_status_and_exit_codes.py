@@ -161,8 +161,12 @@ def test_decoding_never_turns_a_failure_into_a_success():
         assert (decode_wait_status(raw) == 0) == (raw == 0)
 
 
-def _db(run_dir: str, jobs: list[tuple]) -> None:
-    """jobs: (name, job_instance.exitcode, state, [(transformation, raw)])."""
+def _db(run_dir: str, jobs: list[tuple], wfstates: list[tuple] = ()) -> None:
+    """jobs: (name, job_instance.exitcode, state, [(transformation, raw)]).
+
+    A state of None is a job DAGMan never submitted: no job_instance at all.
+    wfstates: (state, status) rows appended after the opening WORKFLOW_STARTED.
+    """
     os.makedirs(run_dir, exist_ok=True)
     with open(os.path.join(run_dir, "braindump.yml"), "w") as f:
         f.write(f"submit_dir: {run_dir}\n")
@@ -192,8 +196,14 @@ def _db(run_dir: str, jobs: list[tuple]) -> None:
         (run_dir,),
     )
     con.execute("INSERT INTO workflowstate VALUES (1,'WORKFLOW_STARTED',NULL,1.0)")
+    for n, (wf_state, wf_code) in enumerate(wfstates, start=2):
+        con.execute(
+            "INSERT INTO workflowstate VALUES (1,?,?,?)", (wf_state, wf_code, float(n))
+        )
     for n, (name, code, state, invocations) in enumerate(jobs, start=1):
         con.execute("INSERT INTO job VALUES (?,1,?,'compute')", (n, name))
+        if state is None:
+            continue
         con.execute(
             "INSERT INTO job_instance VALUES (?,?,'condorpool',?,NULL,NULL,"
             "'stderr text',5.0,NULL,1)",
@@ -301,3 +311,154 @@ def test_a_signal_is_described_in_words():
     assert "memory" in cause
     cause, _ = run_diagnosis.classify_job_failure("", 1)
     assert "memory" not in cause
+
+
+# --- an ended run has nothing running or queued --------------------------------
+#
+# Seen on the pegasus-htcondor slice, 2026-12-01. monitord records what happened
+# to a job, not what did not: a job removed with its workflow keeps its last
+# jobstate, and a job DAGMan never submitted has none.
+
+
+def _labels_and_counts(run_dir: str):
+    events = read_stampede_events(run_dir)
+    labels = {j["job_id"]: j["status"] for j in event_reader.jobs(events)}
+    return labels, event_reader.workflow_detail(events)
+
+
+def _assert_adds_up(labels: dict[str, str], detail: dict) -> None:
+    rows = list(labels.values())
+    assert detail["completed_jobs"] == rows.count("succeeded")
+    assert detail["failed_jobs"] == rows.count("failed")
+    assert detail["running_jobs"] == rows.count("running")
+    assert detail["queued_jobs"] == sum(
+        rows.count(s) for s in ("pending", "queued", "held")
+    )
+    assert detail["unfinished_jobs"] == rows.count("unfinished")
+    assert detail["total_jobs"] == len(rows) == sum(
+        detail[k]
+        for k in ("completed_jobs", "failed_jobs", "running_jobs", "queued_jobs",
+                  "unfinished_jobs")
+    )
+    assert set(rows) <= set(event_reader.JOB_STATUSES)
+
+
+def test_a_removed_run_has_nothing_running_or_queued(tmp_path):
+    """pm-held/run0004: removed by hand (DAG_STATUS_RM, DAGMan exit 2) with one
+    job executing and one idle. No abort is recorded for either, so the run
+    read "failed" over "1 running, 2 queued"."""
+    run = str(tmp_path / "run")
+    _db(
+        run,
+        [
+            ("stage_in", 0, "POST_SCRIPT_SUCCESS", []),
+            ("sleeper_hold_me", None, "EXECUTE", []),
+            ("sleeper_too_big", None, "SUBMIT", []),
+            ("sleeper_was_held", None, "JOB_HELD", []),
+            ("cleanup", None, None, []),
+        ],
+        wfstates=[("WORKFLOW_TERMINATED", 2)],
+    )
+    labels, detail = _labels_and_counts(run)
+    assert detail["status"] == "failed"
+    assert labels == {
+        "stage_in": "succeeded",
+        "sleeper_hold_me": "unfinished",
+        "sleeper_too_big": "unfinished",
+        "sleeper_was_held": "unfinished",
+        "cleanup": "unfinished",
+    }
+    assert (detail["running_jobs"], detail["queued_jobs"]) == (0, 0)
+    assert (detail["failed_jobs"], detail["unfinished_jobs"]) == (0, 4)
+    _assert_adds_up(labels, detail)
+
+
+def test_a_failed_runs_unsubmitted_cleanup_job_is_not_queued(tmp_path):
+    """pm-fail/run0003: right apart from the cleanup job DAGMan never
+    submitted, which counted as "1 queued" on a run that was over."""
+    run = str(tmp_path / "run")
+    _db(
+        run,
+        [
+            ("ok", 0, "POST_SCRIPT_SUCCESS", []),
+            ("boom", 256, "POST_SCRIPT_FAILURE", []),
+            ("cleanup", None, None, []),
+        ],
+        wfstates=[("WORKFLOW_TERMINATED", 1)],
+    )
+    labels, detail = _labels_and_counts(run)
+    assert detail["status"] == "failed"
+    assert labels == {"ok": "succeeded", "boom": "failed", "cleanup": "unfinished"}
+    assert (detail["completed_jobs"], detail["failed_jobs"]) == (1, 1)
+    assert (detail["running_jobs"], detail["queued_jobs"]) == (0, 0)
+    assert detail["unfinished_jobs"] == 1
+    _assert_adds_up(labels, detail)
+
+
+def test_a_restarted_run_that_is_going_again_keeps_its_live_labels(tmp_path):
+    """pm-restart mid-flight: DAGMan exited 2 and started again. STARTED after
+    TERMINATED is a live run, so its jobs are still running and waiting."""
+    run = str(tmp_path / "run")
+    _db(
+        run,
+        [
+            ("first", 0, "POST_SCRIPT_SUCCESS", []),
+            ("second", None, "EXECUTE", []),
+            ("third", None, "SUBMIT", []),
+            ("fourth", None, "JOB_HELD", []),
+            ("last", None, None, []),
+        ],
+        wfstates=[("WORKFLOW_TERMINATED", 2), ("WORKFLOW_STARTED", None)],
+    )
+    labels, detail = _labels_and_counts(run)
+    assert detail["status"] == "running"
+    assert labels == {
+        "first": "succeeded",
+        "second": "running",
+        "third": "queued",
+        "fourth": "held",
+        "last": "pending",
+    }
+    assert (detail["running_jobs"], detail["queued_jobs"]) == (1, 3)
+    assert detail["unfinished_jobs"] == 0
+    _assert_adds_up(labels, detail)
+
+
+def test_a_restarted_run_that_finished_is_unchanged(tmp_path):
+    """pm-restart/run0002 after the end: succeeded 3/3, nothing unfinished."""
+    run = str(tmp_path / "run")
+    _db(
+        run,
+        [(n, 0, "POST_SCRIPT_SUCCESS", []) for n in ("a", "b", "c")],
+        wfstates=[
+            ("WORKFLOW_TERMINATED", 2),
+            ("WORKFLOW_STARTED", None),
+            ("WORKFLOW_TERMINATED", 0),
+        ],
+    )
+    labels, detail = _labels_and_counts(run)
+    assert detail["status"] == "succeeded"
+    assert set(labels.values()) == {"succeeded"}
+    assert (detail["completed_jobs"], detail["unfinished_jobs"]) == (3, 0)
+    _assert_adds_up(labels, detail)
+
+
+def test_an_ended_run_is_not_a_live_graph_and_has_no_time_left(monkeypatch):
+    from routers.workflows import _derive_workflow_status
+
+    # The DAG viewer polls for as long as the rollup says "running".
+    nodes = [{"id": "a", "status": "succeeded"}, {"id": "b", "status": "unfinished"}]
+    assert _derive_workflow_status(nodes) == "failed"
+
+    events = _events({"a": "POST_SCRIPT_SUCCESS", "b": "EXECUTE", "c": None}, {"a": 0})
+    events.append(
+        {"event_type": "job_state", "job_id": "a", "duration": 10.0,
+         "transformation": "t"}
+    )
+    events.append(
+        {"event_type": "workflow_end", "wf_state": "WORKFLOW_TERMINATED",
+         "wf_status": 2}
+    )
+    monkeypatch.setattr(runtime_estimate, "read_events", lambda run_dir: events)
+    estimate = runtime_estimate.estimate_remaining("/run")
+    assert estimate["remaining_seconds"] == 0
