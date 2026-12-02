@@ -470,3 +470,28 @@ def test_placement_is_recorded_in_the_workflow_and_survives_generate(tmp_path, m
     assert not any(a.startswith("-D") and "requirements" in a for a in seen[0])
     lines = [e["line"] for e in flow._events if e.get("type") == "line"]
     assert any("rewrote pegasus.properties" in l for l in lines)
+
+
+def test_plan_marks_the_run_as_studios(tmp_path, monkeypatch):
+    """The Run button's plans carry the Studio mark, before the workflow file,
+    so the run list can tell them from an assistant's (services/run_origin.py)."""
+    from services.run_origin import studio_plan_args
+
+    seen: list[list[str]] = []
+
+    async def fake_plan_capture(flow, argv, *, project_dir, mode=None):
+        seen.append(list(argv))
+        return 1, "stubbed planner"
+
+    monkeypatch.setattr(rf, "_plan_capture", fake_plan_capture)
+    project_dir = _project(
+        tmp_path,
+        "with open('workflow.yml', 'w') as fh:\n"
+        "    fh.write('pegasus: \"5.0\"\\njobs: []\\n')\n",
+    )
+    _drive(project_dir)
+
+    argv = seen[0]
+    (flag,) = studio_plan_args()
+    assert flag in argv
+    assert argv.index(flag) < len(argv) - 1, "the workflow file stays last"

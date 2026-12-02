@@ -6,6 +6,7 @@ import { usePanelStore } from "@/lib/stores/panel-store";
 import { cn, formatCount, statusColor } from "@/lib/utils";
 import { TONE_BAR, TONE_TEXT } from "@/lib/tone";
 import { AppLink } from "@/components/layout/app-link";
+import { RunOriginBadge } from "@/components/workflows/run-origin-badge";
 
 interface Props {
   projects: WorkflowProject[];
@@ -135,6 +136,9 @@ export function WorkflowList({ projects, workflows }: Props) {
                             {wf.run_name}
                           </span>
                         )}
+                        <span className="ml-1.5 align-middle">
+                          <RunOriginBadge submittedBy={wf.submitted_by} agent={wf.agent} />
+                        </span>
                       </span>
                       <span
                         className={cn(

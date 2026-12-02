@@ -128,12 +128,19 @@ async def create_terminal(body: CreateTerminalBody) -> dict:
         if not body.tool_id:
             raise HTTPException(status_code=400, detail="tool_id is required")
         command, label = _tool_command(body.tool_id)
+        env = await _llm_env()
+        # Only when the tool itself runs: the missing-binary fallback is a
+        # plain bash shell, and what the user types there is not the agent's.
+        if command and command[0] != "bash":
+            from services.run_origin import agent_env
+
+            env.update(agent_env(body.tool_id))
         session = ts.create(
             type=f"tool:{body.tool_id}",
             command=command,
             label=body.label or label,
             cwd=cwd,
-            env=await _llm_env(),
+            env=env,
         )
     else:
         raise HTTPException(

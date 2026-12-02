@@ -1053,6 +1053,11 @@ async def _run_plan(
 
         argv += plan_args(plan_properties)
         flow._line("plan", "This run: " + ", ".join(f"{k.rsplit('.', 1)[-1]} = {v}" for k, v in sorted(plan_properties.items())))
+    # Recorded in the run directory, so the run list can tell this run from one
+    # an assistant submitted (services/run_origin.py).
+    from services.run_origin import studio_plan_args
+
+    argv += studio_plan_args()
     argv.append(wf_file)
     code, output = await _plan_capture(
         flow, argv, project_dir=project_dir, mode=plan_mode

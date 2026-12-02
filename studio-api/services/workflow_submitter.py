@@ -65,6 +65,10 @@ async def submit_workflow(
     output_dir = plan_output_dir(workflow_dir, output_site)
     if output_dir:
         cmd += ["--output-dir", output_dir]
+    # Marks the run as Studio's, not an assistant's (services/run_origin.py).
+    from services.run_origin import studio_plan_args
+
+    cmd += studio_plan_args()
     cmd.append(wf_file)
 
     try:

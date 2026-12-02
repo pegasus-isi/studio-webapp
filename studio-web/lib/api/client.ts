@@ -359,6 +359,10 @@ export interface WorkflowRun {
   exec_site: string | null;
   created_at: string;
   updated_at: string;
+  /** "studio" (the Run button), "agent", or null: no record on the run. */
+  submitted_by?: string | null;
+  /** The agent's tool id ("opencode", "claude-code", ...) when submitted_by is "agent". */
+  agent?: string | null;
 }
 
 export async function getWorkflows() {
@@ -427,6 +431,9 @@ export interface WorkflowProjectRun {
   status: string;
   /** Path relative to $HOME (JupyterLab's root); "" when outside it. */
   jupyter_path: string;
+  /** See WorkflowRun.submitted_by. */
+  submitted_by?: string | null;
+  agent?: string | null;
 }
 
 export interface WorkflowProject {
