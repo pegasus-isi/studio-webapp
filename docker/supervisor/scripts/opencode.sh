@@ -72,6 +72,14 @@ chmod 700 "${TMPDIR}"
 # interactive shells get from /etc/profile.d/10-studio-tools.sh.
 export PATH="${ROOT}/.npm-global/bin:${ROOT}/.local/bin:/opt/npm-global/bin:${PATH}"
 
+# Mark every workflow this engine's commands plan as an agent's. Pegasus
+# reads _PEGASUS... variables as properties and writes them into the run
+# directory, which is how the run list tells an assistant's submissions from
+# the Run button's. See studio-api/services/run_origin.py; the names there and
+# here must match.
+export _PEGASUS__STUDIO__SUBMITTED_BY=agent
+export _PEGASUS__STUDIO__AGENT=opencode
+
 exec opencode serve \
     --hostname 127.0.0.1 \
     --port "${STUDIO_OPENCODE_PORT:-4096}" \

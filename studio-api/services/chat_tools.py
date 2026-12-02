@@ -195,6 +195,10 @@ def _compact_run_row(run: dict[str, Any], detail: dict[str, Any]) -> dict[str, A
         "completed_jobs": detail.get("completed_jobs", 0),
         "failed_jobs": detail.get("failed_jobs", 0),
         "running_jobs": detail.get("running_jobs", 0),
+        # "studio" (the user's Run button), "agent", or null (not recorded),
+        # so the model can tell its own submissions from the user's.
+        "submitted_by": run.get("submitted_by"),
+        "agent": run.get("agent"),
     }
 
 

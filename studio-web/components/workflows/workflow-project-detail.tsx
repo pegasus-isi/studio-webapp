@@ -38,6 +38,7 @@ import { usePaneSize } from "@/lib/hooks/use-pane-size";
 import { cn, formatDuration, statusColor } from "@/lib/utils";
 import { TONE_TEXT } from "@/lib/tone";
 import { WhereItRan } from "@/components/workflows/where-it-ran";
+import { RunOriginBadge } from "@/components/workflows/run-origin-badge";
 
 // Generate, Build and Plan are steps toward Run, which is the one filled
 // action. They used to be grey, sky and yellow, and yellow read as a
@@ -660,6 +661,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
                       {run.run_name || `${run.run_id.slice(0, 12)}...`}
                     </button>
                     <span className="flex items-center gap-2">
+                      <RunOriginBadge submittedBy={run.submitted_by} agent={run.agent} />
                       {run.jupyter_path && (
                         <AppLink
                           href={`/notebooks?path=${encodeURIComponent(run.jupyter_path)}`}
