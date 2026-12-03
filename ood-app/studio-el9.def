@@ -180,7 +180,7 @@ chmod +x /etc/supervisor/scripts/*.sh
 
 # ---- HTCondor (EL9 RPM repo, personal pool) ----
 dnf install -y \
-    https://htcss-downloads.chtc.wisc.edu/repo/25.x/htcondor-release-current.el9.noarch.rpm
+    https://htcss-downloads.chtc.wisc.edu/repo/26.x/htcondor-release-current.el9.noarch.rpm
 dnf install -y condor
 install -Dm644 /opt/build/docker/htcondor/90-studio.conf \
     /etc/condor/config.d/90-studio.conf

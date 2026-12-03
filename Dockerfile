@@ -234,9 +234,9 @@ RUN ARCH=$(dpkg --print-architecture) && \
         exit 1 ; \
     fi && \
     install -d /etc/apt/keyrings && \
-    curl -fsSL https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-25.x-Key \
+    curl -fsSL https://htcss-downloads.chtc.wisc.edu/repo/keys/HTCondor-26.x-Key \
         -o /etc/apt/keyrings/htcondor.asc && \
-    curl -fsSL "https://htcss-downloads.chtc.wisc.edu/repo/debian/htcondor-25.x-${DEBIAN_SUITE}.list" \
+    curl -fsSL "https://htcss-downloads.chtc.wisc.edu/repo/debian/htcondor-26.x-${DEBIAN_SUITE}.list" \
         -o /etc/apt/sources.list.d/htcondor.list && \
     apt-get update && \
     apt-get install -y --no-install-recommends condor && \
