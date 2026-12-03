@@ -111,7 +111,6 @@ RUN groupadd -g 1000 studio && \
 RUN ok=0; for i in 1 2 3 4 5; do \
       apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
-        build-essential \
         ca-certificates \
         cmake \
         curl \
@@ -120,13 +119,19 @@ RUN ok=0; for i in 1 2 3 4 5; do \
         git \
         libnss-sss \
         nginx \
+        pdf2image \
+        pillow \
         pkg-config \
         poppler-utils \
+        poppler-utils \
+        pytesseract \
         python3 \
         python3-dev \
         python3-venv \
         python-is-python3 \
         ripgrep \
+        tesseract-ocr \
+        tesseract-ocr-eng \
         unzip \
         vim \
         wget \
