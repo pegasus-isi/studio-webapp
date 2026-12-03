@@ -100,6 +100,7 @@ RUN groupadd -g 1000 studio && \
     mkdir -p /home/studio && chown 1000:1000 /home/studio
 
 # ---- System packages (no python3-pip — we bootstrap pip cleanly below) ----
+# Install a base set of tools which the users and llms expect.
 # software-properties-common is deliberately absent: trixie does not ship it,
 # and it was already dead weight here — the pip bootstrap below wipes
 # /usr/lib/python3/dist-packages, which takes apt_pkg with it and leaves
@@ -109,20 +110,28 @@ RUN groupadd -g 1000 studio && \
 # + apt-get install -f to repair the half-configured state, then retry.
 RUN ok=0; for i in 1 2 3 4 5; do \
       apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        build-essential \
         ca-certificates \
+        cmake \
+        curl \
+        fd-find \
+        file \
+        git \
         libnss-sss \
         nginx \
-        xz-utils \
-        curl \
-        wget \
-        git \
-        vim \
+        pkg-config \
         poppler-utils \
-        build-essential \
         python3 \
-        python3-venv \
         python3-dev \
+        python3-venv \
         python-is-python3 \
+        ripgrep \
+        unzip \
+        vim \
+        wget \
+        xz-utils \
+        zstd \
       && { ok=1; break; }; \
       echo "[apt] attempt $i failed — repairing and retrying"; \
       dpkg --configure -a || true; apt-get install -f -y || true; sleep 5; \
