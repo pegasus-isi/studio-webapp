@@ -1534,21 +1534,13 @@ async def diagnose_run(run_id: str) -> dict:
 
     cards = run_diagnosis.diagnose_jobs(jobs)
 
-    # Hold reasons come from the live queue, which is only meaningful while the
-    # run still has jobs in it. A queue that isn't reachable is not an error
-    # here — it just means no hold information to add.
-    try:
-        from services import condor_pool
-
-        # get_status() is cached, so this rides the snapshot the dashboard and
-        # Resources page already refresh rather than issuing its own condor_q.
-        status = await condor_pool.get_status()
-        demand = status.get("demand") or {}
-        cards.extend(
-            run_diagnosis.diagnose_holds(demand.get("held_reasons") or [])
-        )
-    except Exception as e:  # noqa: BLE001 — diagnosis is best-effort
-        log.debug("diagnosis_hold_lookup_failed", run_id=run_id, error=str(e))
+    # Hold reasons come from the live queue, scoped to this run's own jobs and
+    # only while it is still going (#691): the queue-wide list put another
+    # run's hold on this page, finished or not.
+    detail = await get_workflow_detail(run_dir)
+    cards.extend(
+        await run_diagnosis.run_hold_cards(run_dir, detail.get("status"))
+    )
 
     return {"run_id": run_id, "cards": cards, "total": len(cards)}
 

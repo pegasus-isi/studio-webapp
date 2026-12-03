@@ -8,6 +8,8 @@ on, presented as though it were help.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from services import run_diagnosis as rd
@@ -170,8 +172,108 @@ def test_no_failures_yields_no_cards():
     assert rd.diagnose_jobs([{"job_id": "a", "status": "succeeded", "exitcode": 0}]) == []
 
 
+# ── holds belong to a run (#691) ──────────────────────────────────────────
+
+_DEMAND = {
+    "held": [
+        {"wf_uuid": "run-a", "root_wf_uuid": "run-a", "reason": "held on purpose"},
+        {"wf_uuid": "sub-of-a", "root_wf_uuid": "run-a", "reason": "memory"},
+        {"wf_uuid": "run-b", "root_wf_uuid": "run-b", "reason": "b's problem"},
+        {"wf_uuid": None, "root_wf_uuid": None, "reason": "not pegasus"},
+    ],
+    # The queue-wide list the cards used to come from: every run saw all of it.
+    "held_reasons": ["held on purpose", "memory", "b's problem", "not pegasus"],
+}
+
+
+def test_a_run_gets_only_its_own_holds_and_its_sub_workflows():
+    assert rd.held_reasons_for_run(_DEMAND, "run-a") == ["held on purpose", "memory"]
+    assert rd.held_reasons_for_run(_DEMAND, "run-b") == ["b's problem"]
+
+
+def test_a_sub_workflow_run_gets_its_own_holds_not_its_siblings():
+    assert rd.held_reasons_for_run(_DEMAND, "sub-of-a") == ["memory"]
+
+
+def test_a_run_with_no_held_jobs_gets_no_holds_while_others_are_held():
+    assert rd.held_reasons_for_run(_DEMAND, "run-c") == []
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_an_ended_run_gets_no_holds(status):
+    # Nothing still in the queue can be holding a run that is over.
+    assert rd.held_reasons_for_run(_DEMAND, "run-a", status) == []
+
+
+def test_no_wf_uuid_means_no_holds_rather_than_everyones():
+    assert rd.held_reasons_for_run(_DEMAND, None) == []
+    assert rd.held_reasons_for_run(_DEMAND, "") == []
+
+
+def _braindump(tmp_path, wf_uuid):
+    (tmp_path / "braindump.yml").write_text(
+        f'wf_uuid: "{wf_uuid}"\nroot_wf_uuid: "{wf_uuid}"\n'
+    )
+    return str(tmp_path)
+
+
+def _snapshot(monkeypatch, demand=None, error=None):
+    from services import condor_pool
+
+    async def get_status(force=False):
+        if error:
+            raise error
+        return {"demand": demand or _DEMAND}
+
+    monkeypatch.setattr(condor_pool, "get_status", get_status)
+
+
+def test_run_hold_cards_reads_the_runs_wf_uuid_from_its_braindump(tmp_path, monkeypatch):
+    _snapshot(monkeypatch)
+    cards = asyncio.run(rd.run_hold_cards(_braindump(tmp_path, "run-b"), "running"))
+    assert [c["technical"] for c in cards] == ["b's problem"]
+    assert all(c["kind"] == "held" for c in cards)
+
+
+def test_run_hold_cards_is_empty_without_a_braindump(tmp_path, monkeypatch):
+    _snapshot(monkeypatch)
+    assert asyncio.run(rd.run_hold_cards(str(tmp_path), "running")) == []
+
+
+def test_run_hold_cards_survives_an_unreachable_queue(tmp_path, monkeypatch):
+    _snapshot(monkeypatch, error=RuntimeError("condor_q: no schedd"))
+    assert asyncio.run(rd.run_hold_cards(_braindump(tmp_path, "run-a"), "running")) == []
+
+
 # ── endpoint ──────────────────────────────────────────────────────────────
 
 
 def test_diagnosis_endpoint_404s_for_an_unknown_run(client):
     assert client.get("/api/workflows/nope/diagnosis").status_code == 404
+
+
+def test_diagnosis_endpoint_shows_no_other_runs_hold(client, tmp_path, monkeypatch):
+    # The reported case (#691): a failed run's page carried another run's
+    # hold card, because the cards came from every held job in the queue.
+    from routers import workflows as wf
+
+    run_dir = _braindump(tmp_path, "run-a")
+
+    async def resolve(run_id):
+        return run_dir
+
+    async def jobs(_):
+        return [{"job_id": "fails", "status": "failed", "exitcode": 1, "stderr": ""}]
+
+    async def detail(_):
+        return {"status": "running"}
+
+    monkeypatch.setattr(wf, "_resolve_run_dir", resolve)
+    monkeypatch.setattr(wf, "get_workflow_jobs", jobs)
+    monkeypatch.setattr(wf, "get_workflow_detail", detail)
+    _snapshot(monkeypatch, demand={"held": [
+        {"wf_uuid": "run-b", "root_wf_uuid": "run-b", "reason": "b's problem"},
+    ], "held_reasons": ["b's problem"]})
+
+    cards = client.get("/api/workflows/run-a/diagnosis").json()["cards"]
+    assert [c["kind"] for c in cards] == ["job"]
