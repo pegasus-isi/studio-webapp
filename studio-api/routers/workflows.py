@@ -157,6 +157,8 @@ async def list_workflows() -> WorkflowListResponse:
             exec_site=detail.get("exec_site"),
             created_at=run.get("timestamp") or "",
             updated_at="",
+            submitted_by=run.get("submitted_by"),
+            agent=run.get("agent"),
         )
         workflows.append(wf)
 
@@ -686,6 +688,10 @@ async def plan_workflow(
     output_dir = plan_output_dir(project_dir, req.output_site)
     if output_dir:
         cmd += ["--output-dir", output_dir]
+    # Marks the run as Studio's, not an assistant's (services/run_origin.py).
+    from services.run_origin import studio_plan_args
+
+    cmd += studio_plan_args()
     cmd.append(wf_file)
 
     try:

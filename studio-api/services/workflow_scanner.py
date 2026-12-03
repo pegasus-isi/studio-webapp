@@ -16,6 +16,7 @@ import structlog
 
 from services.event_reader import read_events
 from services.event_reader import workflow_status as event_workflow_status
+from services.run_origin import read_origin
 from workspace import legacy_workflows_dirs, workflows_dir, workspace_root
 
 log = structlog.get_logger()
@@ -181,6 +182,7 @@ def discover_runs(
                 bd = _parse_braindump(braindump_path)
                 run_id = bd.get("wf_uuid", os.path.basename(run_dir))
                 name = bd.get("pegasus_wf_name", os.path.basename(run_dir))
+                origin = read_origin(run_dir, bd)
                 runs.append({
                     "run_id": run_id,
                     # Human-friendly submit-dir name (e.g. "run0001") for
@@ -195,6 +197,8 @@ def discover_runs(
                     "planner_version": bd.get("planner_version"),
                     "dax_label": bd.get("dax_label"),
                     "timestamp": bd.get("timestamp"),
+                    "submitted_by": origin["submitted_by"],
+                    "agent": origin["agent"],
                 })
             except Exception as e:
                 log.warning(
@@ -389,6 +393,7 @@ def _scan_projects_dir(
                 bd = _parse_braindump(bd_path)
                 run_id = bd.get("wf_uuid", os.path.basename(run_dir))
                 run_status = get_run_status(run_dir)
+                origin = read_origin(run_dir, bd)
                 submitted_runs.append({
                     "run_id": run_id,
                     "run_name": os.path.basename(run_dir),
@@ -396,6 +401,8 @@ def _scan_projects_dir(
                     "run_dir": run_dir,
                     "status": run_status,
                     "planned_at": _planned_at(bd, bd_path),
+                    "submitted_by": origin["submitted_by"],
+                    "agent": origin["agent"],
                 })
             except Exception as exc:
                 log.warning("project_run_parse_failed", path=bd_path, error=str(exc))

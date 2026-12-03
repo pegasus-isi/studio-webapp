@@ -177,6 +177,9 @@ class WorkflowRunResponse(BaseModel):
     exec_site: str | None = None
     created_at: str
     updated_at: str
+    # See WorkflowProjectRunResponse.
+    submitted_by: str | None = None
+    agent: str | None = None
 
 
 class WorkflowListResponse(BaseModel):
@@ -192,6 +195,10 @@ class WorkflowProjectRunResponse(BaseModel):
     # Path relative to $HOME, which is JupyterLab's root — the browser only has
     # the absolute container path and cannot derive this itself.
     jupyter_path: str = ""
+    # Who submitted it: "studio" (the Run button), "agent", or None when the
+    # run carries no record (services/run_origin.py). `agent` names the tool.
+    submitted_by: str | None = None
+    agent: str | None = None
 
 
 class WorkflowProjectResponse(BaseModel):
