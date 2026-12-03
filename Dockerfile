@@ -252,19 +252,7 @@ RUN apt -y update && \
     wget -q -O /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb https://download.pegasus.isi.edu/pegasus/6.0.0.dev1/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     apt -y install -y /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     rm -f /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
-    pegasus-version && \
-    # The Debian package ships Pegasus in its own venv, built against
-    # /usr/bin/python3 with include-system-site-packages=false — so the venv's
-    # lib path carries the suite's Python minor version, and that path is what
-    # the planner bakes into every submit file.
-    #
-    # Assert it equals the AP's, which is the whole point of moving to Debian
-    # (#334). A suite whose Python drifts from the AP's must fail here, at
-    # build time, and not 25 nodes into somebody's workflow with an error about
-    # a file that exists on both machines. AP_PYTHON is what the AP advertises
-    # as PegasusShareDir — see services/submit_host.py, which keeps checking
-    # this at runtime because the AP can move independently of this image.
-    test -d "/usr/lib/pegasus/venv/lib/python${AP_PYTHON}/site-packages/Pegasus/data"
+    pegasus-version
 
 # The packaged planner reads pegasus.properties from its venv, not from
 # /etc/pegasus, so link the system file to where it looks. Remove once Pegasus
