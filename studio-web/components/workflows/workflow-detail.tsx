@@ -16,7 +16,13 @@ import { OutputsPanel } from "@/components/workflows/outputs-panel";
 import { FailureCards } from "@/components/workflows/failure-cards";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { apiUrl } from "@/lib/urls";
-import { cn, formatCount, formatDuration, statusColor } from "@/lib/utils";
+import {
+  cn,
+  formatCount,
+  formatDuration,
+  formatExitCode,
+  statusColor,
+} from "@/lib/utils";
 import { TONE_BAR, TONE_TEXT } from "@/lib/tone";
 import { useEffect, useState, useRef } from "react";
 
@@ -31,6 +37,7 @@ interface SSEEvent {
   failed_jobs?: number;
   running_jobs?: number;
   queued_jobs?: number;
+  unfinished_jobs?: number;
   status?: string;
   [key: string]: unknown;
 }
@@ -189,6 +196,7 @@ export function WorkflowDetail({ runId }: Props) {
   const failedJobs = liveStats?.failed_jobs ?? run?.failed_jobs ?? 0;
   const runningJobs = liveStats?.running_jobs ?? run?.running_jobs ?? 0;
   const queuedJobs = liveStats?.queued_jobs ?? run?.queued_jobs ?? 0;
+  const unfinishedJobs = liveStats?.unfinished_jobs ?? run?.unfinished_jobs ?? 0;
   const progress = totalJobs > 0 ? Math.round((completedJobs / totalJobs) * 100) : 0;
 
   return (
@@ -280,7 +288,7 @@ export function WorkflowDetail({ runId }: Props) {
                 style={{ width: `${progress}%` }}
               />
             </div>
-            {(isRunning || runningJobs > 0 || queuedJobs > 0 || failedJobs > 0) && (
+            {(isRunning || runningJobs > 0 || queuedJobs > 0 || failedJobs > 0 || unfinishedJobs > 0) && (
               <div className="mt-2 flex gap-4 text-xs tabular-nums text-fgmuted">
                 {runningJobs > 0 && (
                   <span className={TONE_TEXT.active}>{runningJobs} running</span>
@@ -290,6 +298,13 @@ export function WorkflowDetail({ runId }: Props) {
                 )}
                 {failedJobs > 0 && (
                   <span className={TONE_TEXT.error}>{failedJobs} failed</span>
+                )}
+                {/* Only an ended run has these: steps that were queued, held,
+                    running or never released when it stopped. The API reports
+                    0 running and 0 queued then, so this is what accounts for
+                    the rest of the total. */}
+                {unfinishedJobs > 0 && (
+                  <span className={TONE_TEXT.off}>{unfinishedJobs} did not finish</span>
                 )}
                 {/* Confidence-gated (#241, Phase 4). The estimate is a
                     historical-mean heuristic, so on a first run — exactly the
@@ -393,7 +408,7 @@ export function WorkflowDetail({ runId }: Props) {
                     {job.duration != null ? formatDuration(Number(job.duration)) : "\u2014"}
                   </td>
                   <td className="py-2 text-right">
-                    {job.exitcode != null ? String(job.exitcode) : "\u2014"}
+                    {formatExitCode(job.exitcode)}
                   </td>
                 </tr>
               ))}
@@ -431,7 +446,7 @@ export function WorkflowDetail({ runId }: Props) {
                       {job.exitcode != null && (
                         <span className="font-normal">
                           {" "}
-                          — exit code {String(job.exitcode)}
+                          — exit code {formatExitCode(job.exitcode)}
                         </span>
                       )}
                     </p>

@@ -153,6 +153,7 @@ async def list_workflows() -> WorkflowListResponse:
             failed_jobs=detail.get("failed_jobs", 0),
             running_jobs=detail.get("running_jobs", 0),
             queued_jobs=detail.get("queued_jobs", 0),
+            unfinished_jobs=detail.get("unfinished_jobs", 0),
             exec_site=detail.get("exec_site"),
             created_at=run.get("timestamp") or "",
             updated_at="",
@@ -1125,7 +1126,9 @@ def _derive_workflow_status(nodes: list[dict]) -> str | None:
         return None
     if statuses & {"pending", "queued", "running", "held"}:
         return "running"
-    if "failed" in statuses:
+    # "unfinished" is only given to a step once its run has ended, and a run
+    # that ended with steps left over did not succeed.
+    if statuses & {"failed", "unfinished"}:
         return "failed"
     if statuses <= {"succeeded"}:
         return "succeeded"
@@ -1551,6 +1554,23 @@ async def diagnose_run(run_id: str) -> dict:
         log.debug("diagnosis_hold_lookup_failed", run_id=run_id, error=str(e))
 
     return {"run_id": run_id, "cards": cards, "total": len(cards)}
+
+
+@router.get("/{run_id}/waiting")
+async def explain_waiting(run_id: str) -> dict:
+    """Why this run's jobs are held or idle, from pegasus-monitor (#662).
+
+    Unlike `/diagnosis` this starts a process (`pegasus-monitor --json`, which
+    queries HTCondor), so it is for a user asking, not for polling: nothing
+    should call it on a timer. It always answers 200; `state` says whether the
+    tool is present (`unavailable`), the run is too young to have recorded
+    anything (`starting`), or the answer is in `held` and `idle` (`ok`).
+    """
+    from services import native_monitor
+
+    run_dir = await _resolve_run_dir(run_id)
+    result = await native_monitor.explain(run_dir)
+    return {"run_id": run_id, **result}
 
 
 @router.post("/{run_id}/cancel")

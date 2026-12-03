@@ -173,6 +173,7 @@ class WorkflowRunResponse(BaseModel):
     failed_jobs: int = 0
     running_jobs: int = 0  # executing on a worker
     queued_jobs: int = 0  # unfinished and not executing (queued, held, waiting)
+    unfinished_jobs: int = 0  # left without a result when the run ended
     exec_site: str | None = None
     created_at: str
     updated_at: str

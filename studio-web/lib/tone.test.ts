@@ -18,6 +18,10 @@ describe("statusTone", () => {
     }
   });
 
+  it("does not show a step an ended run left behind as waiting or failed", () => {
+    expect(statusTone("unfinished")).toBe("off");
+  });
+
   it("maps failures to error and unknown states to off", () => {
     expect(statusTone("failed")).toBe("error");
     expect(statusTone("draft")).toBe("off");

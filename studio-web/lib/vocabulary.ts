@@ -236,7 +236,7 @@ function describeSite(s: {
  *
  * Most Pegasus statuses are already plain English and are passed through
  * unchanged — renaming "Running" buys nothing and costs recognizability. Only
- * four are translated, and each for a specific reason:
+ * five are translated, and each for a specific reason:
  *
  * - `held` → "Stuck": "held" reads as intentional ("someone is holding it for
  *   me") when it means the opposite. This is the single most misread status in
@@ -247,6 +247,9 @@ function describeSite(s: {
  *   what the run is doing.
  * - `generated` / `planned` → "Ready to run": these name Pegasus pipeline
  *   phases; the user only cares that the next step is available.
+ * - `unfinished` → "Did not finish": a step that was waiting, stuck, running
+ *   or never started when its run ended. One phrase that is true of all four;
+ *   "Unfinished" alone reads as work still in progress.
  */
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   held: "Stuck",
@@ -256,6 +259,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   generated: "Ready to run",
   planned: "Ready to run",
   planning: "Preparing",
+  unfinished: "Did not finish",
 };
 
 /**
@@ -306,6 +310,12 @@ const STATUS_GLOSSARY: readonly GlossaryEntry[] = [
     definition:
       "Your step is queued and will start once a machine is free. Nothing is wrong.",
     alsoKnownAs: "idle / queued",
+  },
+  {
+    term: "Did not finish",
+    definition:
+      "The run ended before this step produced a result: it was still waiting, stuck or running, or had not been started. The step itself did not fail.",
+    alsoKnownAs: "removed / never submitted",
   },
 ];
 
