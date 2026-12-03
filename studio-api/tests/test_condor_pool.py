@@ -101,6 +101,28 @@ def test_queue_counts_and_requests():
     assert demand["held_reasons"] == ["No matching resources"]
 
 
+def test_queue_keeps_each_hold_with_its_workflow():
+    # The queue-wide held_reasons cannot say whose hold it is; "held" can, and
+    # is what anything about a single run filters (#691).
+    demand = condor_pool.summarize_queue([
+        _job(JobStatus=5, HoldReason="user hold", pegasus_wf_uuid="a",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="user hold", pegasus_wf_uuid="a",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="memory", pegasus_wf_uuid="sub",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="memory", pegasus_wf_uuid="b",
+             pegasus_root_wf_uuid="b"),
+        _job(JobStatus=5, HoldReason="not pegasus"),
+    ])
+    assert demand["held"] == [
+        {"wf_uuid": "a", "root_wf_uuid": "a", "reason": "user hold"},
+        {"wf_uuid": "sub", "root_wf_uuid": "a", "reason": "memory"},
+        {"wf_uuid": "b", "root_wf_uuid": "b", "reason": "memory"},
+        {"wf_uuid": None, "root_wf_uuid": None, "reason": "not pegasus"},
+    ]
+
+
 def test_queue_groups_by_pegasus_workflow():
     demand = condor_pool.summarize_queue(
         [

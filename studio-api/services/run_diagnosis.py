@@ -295,3 +295,62 @@ def diagnose_holds(held_reasons: list[str]) -> list[dict[str, Any]]:
             "technical": text,
         })
     return cards
+
+
+# Statuses after which nothing still in the queue can be holding the run; the
+# same line the readers draw when they relabel a finished run's steps.
+_ENDED_STATUSES = ("succeeded", "failed")
+
+
+def held_reasons_for_run(
+    demand: dict[str, Any], wf_uuid: str | None, status: str | None = None
+) -> list[str]:
+    """The hold reasons in a queue snapshot that belong to one run (#691).
+
+    A held job belongs to the run when its ``pegasus_wf_uuid`` is the run's
+    ``wf_uuid``, or its ``pegasus_root_wf_uuid`` is: a hierarchical run's
+    sub-workflow jobs carry their own wf_uuid but the root's root_wf_uuid, and
+    a hold on one of them is still the root run's problem. Reading the
+    queue-wide list instead put one run's hold on every run's page, finished
+    runs included.
+    """
+    if not wf_uuid or status in _ENDED_STATUSES:
+        return []
+    return [
+        str(entry.get("reason") or "")
+        for entry in demand.get("held") or []
+        if wf_uuid in (entry.get("wf_uuid"), entry.get("root_wf_uuid"))
+    ]
+
+
+async def run_hold_cards(
+    run_dir: str, status: str | None
+) -> list[dict[str, Any]]:
+    """Hold cards for one run, from the cached condor snapshot.
+
+    Best-effort: a queue that can't be reached, or a run directory without a
+    braindump to say which workflow it is, means no hold cards rather than a
+    failed diagnosis. Rides condor_pool.get_status()'s cache, so the polled
+    diagnosis endpoint issues no condor_q of its own.
+    """
+    if status in _ENDED_STATUSES:
+        return []
+    import os
+
+    from services import condor_pool
+    from services.workflow_scanner import _parse_braindump
+
+    try:
+        braindump = _parse_braindump(os.path.join(run_dir, "braindump.yml"))
+    except Exception:  # noqa: BLE001 — absent or unreadable: no workflow to match
+        return []
+    wf_uuid = braindump.get("wf_uuid") if isinstance(braindump, dict) else None
+    if not wf_uuid:
+        return []
+    try:
+        snapshot = await condor_pool.get_status()
+    except Exception as e:  # noqa: BLE001 — diagnosis is best-effort
+        log.debug("diagnosis_hold_lookup_failed", run_dir=run_dir, error=str(e))
+        return []
+    demand = snapshot.get("demand") or {}
+    return diagnose_holds(held_reasons_for_run(demand, str(wf_uuid), status))

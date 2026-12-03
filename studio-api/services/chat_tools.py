@@ -359,18 +359,11 @@ async def _diagnose(run_dir: str) -> str:
     jobs = await get_workflow_jobs(run_dir)
     cards = run_diagnosis.diagnose_jobs(jobs)
 
-    # Hold reasons ride the cached condor snapshot; an unreachable queue means
-    # no hold cards, not a failed diagnosis.
-    try:
-        from services import condor_pool
-
-        status = await condor_pool.get_status()
-        demand = status.get("demand") or {}
-        cards.extend(
-            run_diagnosis.diagnose_holds(demand.get("held_reasons") or [])
-        )
-    except Exception:  # noqa: BLE001 — best-effort enrichment
-        pass
+    # Hold reasons ride the cached condor snapshot, scoped to this run's jobs
+    # (#691); an unreachable queue means no hold cards, not a failed diagnosis.
+    cards.extend(
+        await run_diagnosis.run_hold_cards(run_dir, detail.get("status"))
+    )
 
     for card in cards:
         technical = str(card.get("technical") or "")
