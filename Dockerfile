@@ -119,12 +119,8 @@ RUN ok=0; for i in 1 2 3 4 5; do \
         git \
         libnss-sss \
         nginx \
-        pdf2image \
-        pillow \
         pkg-config \
         poppler-utils \
-        poppler-utils \
-        pytesseract \
         python3 \
         python3-dev \
         python3-venv \
