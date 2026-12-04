@@ -395,6 +395,11 @@ class OpenCodeAdapter(KnowledgeAdapter):
                 entry: dict[str, Any] = {"name": m}
                 if limits.get(m):
                     entry["limit"] = limits[m]
+                # The gateway's "default" model accepts images. opencode treats
+                # an undeclared model as text-only and drops image attachments
+                # before they reach the endpoint, so declare it.
+                if m == "default":
+                    entry["modalities"] = {"input": ["text", "image"]}
                 models_cfg[m] = entry
             providers_cfg[pid] = {
                 "npm": p_preset.get("npm", "@ai-sdk/openai-compatible"),

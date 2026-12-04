@@ -38,6 +38,11 @@ def test_writes_global_config_only(tmp_path, monkeypatch):
     assert cfg["model"] == "custom-mqu1g76g/default"
     assert "custom-mqu1g76g" in cfg["provider"]
     assert list(cfg["provider"]["custom-mqu1g76g"]["models"]) == ["default"]
+    # The gateway's default model takes images; undeclared, opencode drops them.
+    assert cfg["provider"]["custom-mqu1g76g"]["models"]["default"] == {
+        "name": "default",
+        "modalities": {"input": ["text", "image"]},
+    }
 
 
 def test_all_saved_providers_are_written(tmp_path, monkeypatch):
