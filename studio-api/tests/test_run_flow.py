@@ -371,6 +371,95 @@ def test_build_stage_is_skipped_when_the_project_has_no_definition(tmp_path):
     assert "No software environment" in build["detail"]
 
 
+# ── submit success (#694) ─────────────────────────────────────────────────
+#
+# A succeeded flow means pegasus-run accepted the run, nothing more, and it is
+# replayed on every reattach for an hour after it ended. A run that failed
+# twenty minutes ago must not still be described as running.
+
+
+def _submit_ok(tmp_path, monkeypatch, *, wf_uuid: str | None = "uuid-1234"):
+    import time as _time
+
+    import routers.workflows as workflows_router
+    import services.workflow_submitter as submitter
+
+    run_dir = tmp_path / "run0001"
+    run_dir.mkdir()
+    if wf_uuid:
+        (run_dir / "braindump.yml").write_text(f"wf_uuid: {wf_uuid}\n")
+
+    async def fake_run(project_dir, **kwargs):
+        return {"status": "submitted", "run_dir": str(run_dir), "output": "ok"}
+
+    async def fake_notify(result):
+        return None
+
+    monkeypatch.setattr(submitter, "run_planned_workflow", fake_run)
+    monkeypatch.setattr(workflows_router, "_notify_run_started", fake_notify)
+
+    async def scenario():
+        flow = _flow()
+        before = _time.time()
+        ok = await rf._run_submit(
+            flow, project_dir=str(tmp_path), site="condorpool", output_site="local"
+        )
+        flow._terminal()
+        after = _time.time()
+        replay = [e async for e in flow.subscribe()]
+        return flow, ok, before, after, replay
+
+    return asyncio.run(scenario()), run_dir
+
+
+def test_submit_success_does_not_claim_the_run_is_running(tmp_path, monkeypatch):
+    (flow, ok, _, _, _), _ = _submit_ok(tmp_path, monkeypatch)
+
+    assert ok and flow.state == "succeeded"
+    submit = next(s for s in flow.snapshot()["stages"] if s["key"] == "submit")
+    assert submit["status"] == "done"
+    assert "running" not in submit["detail"].lower()
+    assert submit["detail"] == "Started."
+
+
+def test_submit_time_is_wall_clock_and_replayed_to_a_late_subscriber(
+    tmp_path, monkeypatch
+):
+    (flow, _, before, after, replay), run_dir = _submit_ok(tmp_path, monkeypatch)
+
+    snap = flow.snapshot()
+    # Epoch seconds, not time.monotonic(): the browser formats it as a time
+    # of day, which a monotonic reading cannot be.
+    assert before <= snap["submitted_at"] <= after
+    assert snap["run_id"] == "uuid-1234"
+    assert snap["run_dir"] == str(run_dir)
+
+    # A reload reattaches and replays the event log; the terminal event must
+    # carry the time and the run to link to, so the replay renders the same.
+    terminal = replay[-1]
+    assert terminal["type"] == "flow"
+    assert terminal["submitted_at"] == snap["submitted_at"]
+    assert terminal["run_id"] == "uuid-1234"
+    replayed_submit = [
+        e["stage"] for e in replay
+        if e["type"] == "stage" and e["stage"]["key"] == "submit"
+    ][-1]
+    assert replayed_submit["detail"] == "Started."
+
+
+def test_submit_run_id_falls_back_to_the_run_directory_name(tmp_path, monkeypatch):
+    # The scanner names a run without a readable wf_uuid by its directory;
+    # the link must use the same id or it selects nothing.
+    (flow, _, _, _, _), _ = _submit_ok(tmp_path, monkeypatch, wf_uuid=None)
+    assert flow.snapshot()["run_id"] == "run0001"
+
+
+def test_unsubmitted_flow_has_no_submit_time():
+    snap = _flow().snapshot()
+    assert snap["submitted_at"] is None
+    assert snap["run_id"] == ""
+
+
 # ── endpoints ─────────────────────────────────────────────────────────────
 
 

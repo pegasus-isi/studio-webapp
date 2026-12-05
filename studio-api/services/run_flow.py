@@ -298,6 +298,16 @@ class RunFlow:
     run_dir: str = ""
     started_at: float = field(default_factory=time.monotonic)
     finished_at: float | None = None
+    # When pegasus-run accepted the run, as wall-clock epoch seconds. The two
+    # fields above are monotonic (for retention arithmetic) and mean nothing
+    # as a time of day. The panel formats this in the browser's own timezone,
+    # never the server's. A finished flow is replayed for an hour after it
+    # ended, so the success state must read as an event with a time ("Started
+    # at 14:20"), not as a claim about the run now (#694).
+    submitted_at: float | None = None
+    # The run's id as the rest of Studio knows it (braindump `wf_uuid`), so
+    # the panel can link to the run, where its live status is shown.
+    run_id: str = ""
 
     # Every event ever emitted, so a late subscriber can replay the whole flow.
     # Bounded only by flow length (minutes) — build log lines dominate and are
@@ -330,6 +340,8 @@ class RunFlow:
             "stages": [s.as_dict() for s in self.stages],
             "failure": self.failure.as_dict() if self.failure else None,
             "run_dir": self.run_dir,
+            "run_id": self.run_id,
+            "submitted_at": self.submitted_at,
             "active": self.state == "running",
         }
 
@@ -424,6 +436,8 @@ class RunFlow:
             "type": "flow",
             "state": self.state,
             "run_dir": self.run_dir,
+            "run_id": self.run_id,
+            "submitted_at": self.submitted_at,
             "failure": self.failure.as_dict() if self.failure else None,
         })
 
@@ -1074,6 +1088,26 @@ async def _run_plan(
     return True
 
 
+def _run_id_for(run_dir: str) -> str:
+    """The id the workflows list uses for this run: braindump `wf_uuid`.
+
+    Falls back to the directory's basename, as the scanner does. Empty when
+    there is no run directory to name.
+    """
+    if not run_dir:
+        return ""
+    run_id = os.path.basename(run_dir.rstrip("/"))
+    bd_path = os.path.join(run_dir, "braindump.yml")
+    if os.path.isfile(bd_path):
+        try:
+            from services.workflow_scanner import _parse_braindump
+
+            run_id = str(_parse_braindump(bd_path).get("wf_uuid") or run_id)
+        except Exception as e:  # noqa: BLE001 — a link is not worth failing over
+            log.warning("run_flow_braindump_unreadable", run_dir=run_dir, error=str(e))
+    return run_id
+
+
 async def _run_submit(
     flow: RunFlow, *, project_dir: str, site: str, output_site: str
 ) -> bool:
@@ -1094,7 +1128,12 @@ async def _run_submit(
         return False
 
     flow.run_dir = str(result.get("run_dir") or flow.run_dir)
-    flow._finish("submit", "done", "It's running.")
+    flow.submitted_at = time.time()
+    flow.run_id = _run_id_for(flow.run_dir)
+    # Past tense on purpose: this stays on screen, and is replayed on reattach,
+    # long after the run itself has finished or failed (#694). Whether it is
+    # still running is the run's own status, which the panel links to.
+    flow._finish("submit", "done", "Started.")
     flow._succeed()
 
     # Same submit-time notification the individual Run action raises, so a
