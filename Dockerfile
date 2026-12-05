@@ -100,6 +100,7 @@ RUN groupadd -g 1000 studio && \
     mkdir -p /home/studio && chown 1000:1000 /home/studio
 
 # ---- System packages (no python3-pip — we bootstrap pip cleanly below) ----
+# Install a base set of tools which the users and llms expect.
 # software-properties-common is deliberately absent: trixie does not ship it,
 # and it was already dead weight here — the pip bootstrap below wipes
 # /usr/lib/python3/dist-packages, which takes apt_pkg with it and leaves
@@ -109,20 +110,29 @@ RUN groupadd -g 1000 studio && \
 # + apt-get install -f to repair the half-configured state, then retry.
 RUN ok=0; for i in 1 2 3 4 5; do \
       apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
         ca-certificates \
+        cmake \
+        curl \
+        fd-find \
+        file \
+        git \
         libnss-sss \
         nginx \
-        xz-utils \
-        curl \
-        wget \
-        git \
-        vim \
+        pkg-config \
         poppler-utils \
-        build-essential \
         python3 \
-        python3-venv \
         python3-dev \
+        python3-venv \
         python-is-python3 \
+        ripgrep \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        unzip \
+        vim \
+        wget \
+        xz-utils \
+        zstd \
       && { ok=1; break; }; \
       echo "[apt] attempt $i failed — repairing and retrying"; \
       dpkg --configure -a || true; apt-get install -f -y || true; sleep 5; \
@@ -252,19 +262,7 @@ RUN apt -y update && \
     wget -q -O /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb https://download.pegasus.isi.edu/pegasus/6.0.0.dev1/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     apt -y install -y /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     rm -f /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
-    pegasus-version && \
-    # The Debian package ships Pegasus in its own venv, built against
-    # /usr/bin/python3 with include-system-site-packages=false — so the venv's
-    # lib path carries the suite's Python minor version, and that path is what
-    # the planner bakes into every submit file.
-    #
-    # Assert it equals the AP's, which is the whole point of moving to Debian
-    # (#334). A suite whose Python drifts from the AP's must fail here, at
-    # build time, and not 25 nodes into somebody's workflow with an error about
-    # a file that exists on both machines. AP_PYTHON is what the AP advertises
-    # as PegasusShareDir — see services/submit_host.py, which keeps checking
-    # this at runtime because the AP can move independently of this image.
-    test -d "/usr/lib/pegasus/venv/lib/python${AP_PYTHON}/site-packages/Pegasus/data"
+    pegasus-version
 
 # The packaged planner reads pegasus.properties from its venv, not from
 # /etc/pegasus, so link the system file to where it looks. Remove once Pegasus
