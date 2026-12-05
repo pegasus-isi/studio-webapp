@@ -67,6 +67,7 @@ _POOL_LABELS = {
 _JOB_IDLE = 1
 _JOB_RUNNING = 2
 _JOB_HELD = 5
+_JOB_DEMAND = (_JOB_IDLE, _JOB_RUNNING, _JOB_HELD)
 
 
 def _as_int(value: Any) -> int:
@@ -246,8 +247,14 @@ def summarize_queue(
     for raw in ads:
         ad = _lower_keys(raw)
         status = _as_int(ad.get("jobstatus"))
+        # total_jobs counts every ad the schedd still holds, removed and
+        # completed ones included: it is the size of the queue, not demand.
         demand["total_jobs"] += 1
-        wf = _wf_bucket(ad)
+        # Only demand gets a workflow bucket. While a DAG is torn down the
+        # schedd keeps its Removed (3) and Completed (4) jobs for a while, and
+        # bucketing those left an all-zero row in Resources -> Waiting work
+        # for a run with nothing waiting (#695).
+        wf = _wf_bucket(ad) if status in _JOB_DEMAND else None
 
         if status == _JOB_RUNNING:
             demand["running_jobs"] += 1
