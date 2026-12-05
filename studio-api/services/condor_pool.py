@@ -220,9 +220,17 @@ def summarize_queue(
         "idle_memory_mb_requested": 0,
         "oldest_idle_seconds": None,
         "held_reasons": [],
+        # Each distinct (workflow, root workflow, reason) among held jobs. The
+        # queue-wide held_reasons above is for the Resources page; anything
+        # about one run must filter this instead, or one run's hold shows up
+        # on every other run's page (#691). Distinct rather than per job: one
+        # bad requirement holds a whole step, and a capped per-job list could
+        # drop a run's only hold once the queue is busy.
+        "held": [],
         "by_workflow": {},
     }
     held_reasons: list[str] = []
+    held_seen: set[tuple[Any, Any, str]] = set()
 
     def _wf_bucket(ad: dict[str, Any]) -> dict[str, Any] | None:
         wf_uuid = ad.get("pegasus_wf_uuid")
@@ -258,6 +266,16 @@ def summarize_queue(
             reason = str(ad.get("holdreason") or "").strip()
             if reason:
                 held_reasons.append(reason[:200])
+            key = (
+                ad.get("pegasus_wf_uuid"),
+                ad.get("pegasus_root_wf_uuid"),
+                reason[:200],
+            )
+            if key not in held_seen:
+                held_seen.add(key)
+                demand["held"].append(
+                    {"wf_uuid": key[0], "root_wf_uuid": key[1], "reason": key[2]}
+                )
             if wf:
                 wf["held_jobs"] += 1
                 if reason and not wf["held_reason"]:
