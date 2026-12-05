@@ -98,9 +98,10 @@ describes the security model per deployment.
   not from `get-pip.py`, whose checksum changes with every pip release.
 - Node.js: 20.x for the Next.js server and npm-installed AI tools. The frontend
   build runs with `NEXT_TELEMETRY_DISABLED=1`.
-- Pegasus WMS and HTCondor: installed from native DEB packages. Pegasus comes
-  from the 6.0 development channel, which republishes every nightly under one
-  version, so bumping `PEGASUS_REFRESH` is what pulls the current build.
+- Pegasus WMS and HTCondor: installed from native DEB packages. Pegasus is
+  pinned to the 6.0.0.dev1 deb, a build of pegasus main that includes
+  `pegasus-monitor`; that file is republished in place, so bumping
+  `PEGASUS_REFRESH` is what pulls the current build past a cached layer.
 - Apptainer: installed from the upstream `.deb`, with `singularity` compatibility.
 - JupyterLab: installed via pip without `jupyter-ai` or collaboration extensions.
 - OpenCode: bundled in the image (pinned npm version) and registered as an

@@ -257,12 +257,27 @@ COPY docker/pegasus/pegasus.properties /etc/pegasus/pegasus.properties
 # ---- Pegasus ----
 # Python minor version of the HTCondor access point, which trixie matches.
 ARG AP_PYTHON=3.13
-# pin this to 6.0.0.dev1
-RUN apt -y update && \
+# Pinned to 6.0.0.dev1, a build of pegasus main. pegasus-monitor (the native
+# monitor CLI, pegasus-isi/pegasus#2273) is part of main now and ships in this
+# deb as /usr/bin/pegasus-monitor; it used to exist only on a feature branch
+# and had to be overlaid. The Workflows page shells out to it for the
+# held/idle explanation, so assert it is here rather than find out from a run.
+#
+# The dev1 file is republished in place when Pegasus rebuilds it (the copy of
+# 2026-12-04 is the one carrying pegasus-monitor), and nothing in this file
+# changes when that happens, so a cached copy of this layer can be older than
+# the URL. Bump PEGASUS_REFRESH to fetch it again; the sha256 in the build log
+# says which build went in.
+ARG PEGASUS_REFRESH=2026-12-05
+RUN echo "pegasus refresh: ${PEGASUS_REFRESH}" && \
+    apt -y update && \
     wget -q -O /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb https://download.pegasus.isi.edu/pegasus/6.0.0.dev1/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
+    sha256sum /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     apt -y install -y /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     rm -f /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
-    pegasus-version
+    pegasus-version && \
+    pegasus-monitor --version && \
+    pegasus-monitor --help >/dev/null
 
 # The packaged planner reads pegasus.properties from its venv, not from
 # /etc/pegasus, so link the system file to where it looks. Remove once Pegasus
