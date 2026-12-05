@@ -139,6 +139,36 @@ def test_queue_groups_by_pegasus_workflow():
     assert wf["running_jobs"] == 1
 
 
+def test_queue_ignores_removed_and_completed_workflow_jobs():
+    # A removed run's jobs linger in the schedd as Removed (3) / Completed (4)
+    # while the DAG is torn down; they are not waiting work (#695).
+    demand = condor_pool.summarize_queue(
+        [
+            _job(pegasus_wf_uuid="wf-gone", pegasus_wf_name="held", JobStatus=3),
+            _job(pegasus_wf_uuid="wf-gone", pegasus_wf_name="held", JobStatus=4),
+        ],
+        now=100.0,
+    )
+    assert demand["by_workflow"] == {}
+    assert demand["total_jobs"] == 2
+    assert demand["idle_jobs"] == demand["running_jobs"] == demand["held_jobs"] == 0
+
+
+def test_queue_workflow_with_idle_and_removed_jobs():
+    demand = condor_pool.summarize_queue(
+        [
+            _job(pegasus_wf_uuid="wf-1", pegasus_wf_name="mixed"),
+            _job(pegasus_wf_uuid="wf-1", pegasus_wf_name="mixed", JobStatus=3),
+        ],
+        now=100.0,
+    )
+    assert list(demand["by_workflow"]) == ["wf-1"]
+    wf = demand["by_workflow"]["wf-1"]
+    assert wf["idle_jobs"] == 1
+    assert wf["running_jobs"] == 0
+    assert wf["held_jobs"] == 0
+
+
 # --- pressure ---
 
 
