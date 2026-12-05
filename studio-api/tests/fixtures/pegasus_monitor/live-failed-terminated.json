@@ -1,0 +1,433 @@
+{
+  "format": "pegasus-monitor-json",
+  "format_version": 1,
+  "monitor_version": "6.0.0.dev0",
+  "generated_at_epoch": 1796153844.4625492,
+  "generated_at": "2026-12-01T19:37:24.462Z",
+  "observed_at_epoch": 1796153844.4291866,
+  "modes": [
+    "diagnose",
+    "why_idle"
+  ],
+  "origin": "live",
+  "target": "/home/ubuntu/workflows/pm-fail/submit/run0001",
+  "exit_code": 0,
+  "error": null,
+  "workflow": {
+    "wf_uuid": "cdfde51e-e686-4a33-b2e5-09a9e29fce39",
+    "root_wf_uuid": "cdfde51e-e686-4a33-b2e5-09a9e29fce39",
+    "is_sub_workflow": false,
+    "submit_dir": "/home/ubuntu/workflows/pm-fail/submit/run0001",
+    "label": "pm-fail",
+    "owner": "ubuntu",
+    "dag_name": "pm-fail-0.dag",
+    "planner_version": "6.0.0.dev0",
+    "sub_workflows": {
+      "count": 0,
+      "aggregated": false,
+      "exec_job_ids": [],
+      "exec_job_ids_omitted": 0
+    }
+  },
+  "sources": [
+    {
+      "source": "stampede",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.364617,
+      "last_success_epoch": 1796153844.364617,
+      "last_good_age": {
+        "seconds": 0.0,
+        "maximum_seconds": 2592000.0,
+        "capped": false
+      },
+      "stale_after_seconds": 10.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "live_tail",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.3690135,
+      "last_success_epoch": 1796153844.3690135,
+      "last_good_age": null,
+      "stale_after_seconds": null,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "condor_queue",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.3693097,
+      "last_success_epoch": 1796153844.3693097,
+      "last_good_age": null,
+      "stale_after_seconds": 10.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "condor_history",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.4209712,
+      "last_success_epoch": 1796153844.4209712,
+      "last_good_age": null,
+      "stale_after_seconds": 60.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "condor_pool",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.3847392,
+      "last_success_epoch": 1796153844.3847392,
+      "last_good_age": null,
+      "stale_after_seconds": 60.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "condor_priority",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.3974993,
+      "last_success_epoch": 1796153844.3974993,
+      "last_good_age": null,
+      "stale_after_seconds": 300.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    },
+    {
+      "source": "condor_negotiator",
+      "state": "healthy",
+      "checked_at_epoch": 1796153844.410394,
+      "last_success_epoch": 1796153844.410394,
+      "last_good_age": null,
+      "stale_after_seconds": 300.0,
+      "consecutive_failures": 0,
+      "pending_count": 0,
+      "error_code": null,
+      "detail": null,
+      "queried": true
+    }
+  ],
+  "summary": {
+    "workflow_state": "WORKFLOW_TERMINATED",
+    "workflow_status": 1,
+    "restart_count": 0,
+    "started_at": "1796153678",
+    "ended_at": "1796153764",
+    "provenance": "db_confirmed",
+    "authoritative_complete": true,
+    "removal_reason": null,
+    "job_counts": {
+      "total": 4,
+      "compute": 2,
+      "unsubmitted": 1,
+      "pre": 0,
+      "queued": 0,
+      "running": 0,
+      "held": 0,
+      "post": 0,
+      "succeeded": 2,
+      "failed": 1,
+      "other": 0
+    },
+    "job_counts_source": "stampede",
+    "observed_job_counts": {
+      "total": 4,
+      "unsubmitted": 1,
+      "pre": 0,
+      "queued": 0,
+      "running": 0,
+      "held": 0,
+      "post": 0,
+      "succeeded": 2,
+      "failed": 1,
+      "other": 0,
+      "removed": 0
+    },
+    "pending_tail_events": 0
+  },
+  "snapshot": null,
+  "stats": {
+    "total_jobs": 4,
+    "compute_jobs": 2,
+    "infra_jobs": 2,
+    "succeeded": 2,
+    "failed": 1,
+    "held": 0,
+    "unsubmitted": 1,
+    "queued": 0,
+    "running": 0,
+    "wall_time": 86.0,
+    "total_compute_time": 3.0060000000000002,
+    "parallelism": 0.03495348837209303,
+    "dur_min": 0.003,
+    "dur_max": 3.003,
+    "dur_mean": 1.5030000000000001,
+    "dur_median": 1.5030000000000001,
+    "longest_job_name": "sleeper",
+    "shortest_job_name": "falser",
+    "peak_maxrss_kb": 2048,
+    "peak_maxrss_job": "sleeper",
+    "mean_maxrss_kb": 1600.0,
+    "cpu_eff_min": 0.0,
+    "cpu_eff_max": 0.0,
+    "cpu_eff_mean": 0.0,
+    "mem_eff_min": 1.430511474609375e-05,
+    "mem_eff_max": 1.52587890625e-05,
+    "mem_eff_mean": 1.4781951904296875e-05,
+    "wait_min": 4.0,
+    "wait_max": 59.0,
+    "wait_mean": 40.666666666666664,
+    "transfer_bytes": 22320774,
+    "hosts": [
+      "35a7ae9d-58f8-4365-b476-45fc3d006acf-work1 (1)",
+      "99e00d2d-d599-45bc-8092-70ceeca6de2d-work2 (1)"
+    ],
+    "pool_machines": 2,
+    "pool_total_cpus": 16,
+    "authoritative_final": true,
+    "workflow_provenance": "db_confirmed",
+    "db_confirmed_jobs": 4,
+    "tail_overlay_jobs": 0,
+    "tail_pending_jobs": 0,
+    "provisional_jobs": 0,
+    "pending_jobs": 0,
+    "scheduler_coverage": [
+      {
+        "kind": "history",
+        "health": "healthy",
+        "evidence_count": 4,
+        "matched_current_jobs": 3,
+        "eligible_current_jobs": 3,
+        "complete": true
+      },
+      {
+        "kind": "pool",
+        "health": "healthy",
+        "evidence_count": 5,
+        "matched_current_jobs": 0,
+        "eligible_current_jobs": 0,
+        "complete": true
+      }
+    ]
+  },
+  "diagnostics": {
+    "available": true,
+    "reason": null,
+    "origin": "analysis",
+    "findings": [
+      {
+        "target": {
+          "workflow": {
+            "wf_uuid": "cdfde51e-e686-4a33-b2e5-09a9e29fce39",
+            "root_wf_uuid": "cdfde51e-e686-4a33-b2e5-09a9e29fce39"
+          },
+          "exec_job_id": "falser_fails",
+          "job_provenance": "db_confirmed"
+        },
+        "category": "failed",
+        "severity": "error",
+        "code": "exit_code_1",
+        "summary": "Job failed with exit code 1 (application exit code 1; recorded job exit code 1)",
+        "suggestions": [
+          "Exit code 1 indicates a general executable error; inspect stderr."
+        ],
+        "evidence": [
+          {
+            "source": "stampede",
+            "code": "effective_job_state",
+            "payload": {
+              "provenance": "db_confirmed",
+              "state": "POST_SCRIPT_FAILED",
+              "state_timestamp": "1796153764"
+            }
+          },
+          {
+            "source": "stampede",
+            "code": "current_attempt_exit",
+            "payload": {
+              "exit_code": 1,
+              "job_submit_seq": 2,
+              "raw_wait_status": 256
+            }
+          },
+          {
+            "source": "kickstart",
+            "code": "kickstart_parse",
+            "payload": {
+              "application_exit_code": 1,
+              "error_code": null,
+              "executable": "/usr/bin/false",
+              "process_exit_code": 1,
+              "relative_path": "00/00/falser_fails.out.000",
+              "status": "available",
+              "stderr_excerpt": "",
+              "stdout_excerpt": "",
+              "transformation": "falser"
+            }
+          },
+          {
+            "source": "pegasus_lite",
+            "code": "pegasuslite_stderr",
+            "payload": {
+              "error_code": "summary_missing_or_ambiguous",
+              "excerpt": "",
+              "relative_path": "00/00/falser_fails.err.000",
+              "status": "available",
+              "tool_exit_code": null,
+              "wrapper_exit_code": null
+            }
+          }
+        ]
+      }
+    ],
+    "errors": []
+  },
+  "stall": {
+    "assessed": true,
+    "stalled": false,
+    "reason": "workflow_complete",
+    "kind": null,
+    "summary": "",
+    "method": "snapshot_timestamps",
+    "confirmed": false,
+    "observed_at_epoch": 1796153844.4291866,
+    "last_progress_epoch": 1796153764.0,
+    "seconds_since_progress": 80.42918658256531,
+    "job_counts": {
+      "total": 4,
+      "succeeded": 2,
+      "failed": 1,
+      "held": 0,
+      "running": 0,
+      "queued": 0,
+      "unsubmitted": 1
+    },
+    "thresholds": {
+      "no_progress_seconds": 60.0,
+      "running_plateau_seconds": 120.0,
+      "idle_threshold_seconds": 120.0,
+      "startup_grace_seconds": 60.0
+    },
+    "observed_job_counts": {
+      "total": 4,
+      "unsubmitted": 1,
+      "pre": 0,
+      "queued": 0,
+      "running": 0,
+      "held": 0,
+      "post": 0,
+      "succeeded": 2,
+      "failed": 1,
+      "other": 0,
+      "removed": 0
+    },
+    "scheduler": {
+      "queue_queried": true,
+      "dagman_in_queue": false,
+      "jobs_in_queue": 0,
+      "queue_complete": true,
+      "dagman_cluster_id": null,
+      "dagman_is_wrapper": null,
+      "recorded_jobs_missing": 0
+    },
+    "last_activity_epoch": 1796153764.616502,
+    "seconds_since_activity": 79.81268453598022,
+    "activity_source": "dagman_out"
+  },
+  "why_idle": {
+    "available": true,
+    "reason": null,
+    "workflow_owner": "ubuntu",
+    "queued_jobs": 0,
+    "unsubmitted_jobs": 1,
+    "idle_jobs": [
+      {
+        "exec_job_id": "cleanup_pm-fail_0_local",
+        "state": "unsubmitted",
+        "type_desc": "cleanup",
+        "provenance": "db_confirmed"
+      }
+    ],
+    "pool": {
+      "machines": 2,
+      "total_slots": 5,
+      "idle_slots": 4,
+      "total_cpus": 16,
+      "idle_cpus": 13,
+      "total_memory_mb": 64190,
+      "idle_memory_mb": 58046,
+      "total_gpus": 0,
+      "idle_gpus": 0
+    },
+    "resource_fit": {
+      "mismatches": [],
+      "mismatches_omitted": 0
+    },
+    "priority": {
+      "owner": "ubuntu",
+      "principal": "ubuntu@8e4f6ed6-dfe1-40fb-84aa-f724bd4bb1a5-submit.novalocal",
+      "effective_priority": 511.066,
+      "real_priority": 1000.0,
+      "resources_used": 3.0,
+      "better_priority_users": 0
+    },
+    "negotiator": {
+      "last_cycle_seconds": 0.0,
+      "last_cycle_matches": 0
+    },
+    "findings": [
+      "1 job(s) are unsubmitted and waiting on DAG dependencies."
+    ],
+    "suggestions": [
+      "DAGMan will submit these jobs after their parent dependencies complete."
+    ],
+    "sources": [
+      {
+        "kind": "queue",
+        "disposition": "healthy_empty",
+        "evidence_count": 0,
+        "error_code": null
+      },
+      {
+        "kind": "pool",
+        "disposition": "healthy",
+        "evidence_count": 5,
+        "error_code": null
+      },
+      {
+        "kind": "priority",
+        "disposition": "healthy",
+        "evidence_count": 2,
+        "error_code": null
+      },
+      {
+        "kind": "negotiator",
+        "disposition": "healthy",
+        "evidence_count": 1,
+        "error_code": null
+      }
+    ],
+    "idle_jobs_omitted": 0
+  },
+  "stream": null,
+  "analysis_errors": []
+}

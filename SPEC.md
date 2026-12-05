@@ -98,9 +98,10 @@ describes the security model per deployment.
   not from `get-pip.py`, whose checksum changes with every pip release.
 - Node.js: 20.x for the Next.js server and npm-installed AI tools. The frontend
   build runs with `NEXT_TELEMETRY_DISABLED=1`.
-- Pegasus WMS and HTCondor: installed from native DEB packages. Pegasus comes
-  from the 6.0 development channel, which republishes every nightly under one
-  version, so bumping `PEGASUS_REFRESH` is what pulls the current build.
+- Pegasus WMS and HTCondor: installed from native DEB packages. Pegasus is
+  pinned to the 6.0.0.dev1 deb, a build of pegasus main that includes
+  `pegasus-monitor`; that file is republished in place, so bumping
+  `PEGASUS_REFRESH` is what pulls the current build past a cached layer.
 - Apptainer: installed from the upstream `.deb`, with `singularity` compatibility.
 - JupyterLab: installed via pip without `jupyter-ai` or collaboration extensions.
 - OpenCode: bundled in the image (pinned npm version) and registered as an
@@ -325,15 +326,20 @@ The one-button Run (`services/run_flow.py`) asks **Choose where to run the workf
   bypassed input staging, a shared scratch dir, container mounts from the
   home), with a message naming both sides (`services/shared_fs.py`, #520).
 
-Run monitoring is JSONL-driven:
+Run monitoring reads the stampede DB:
 
-- Studio reads `workflow-events.jsonl` (from `workflow-monitor --serve`) or
-  `wfevents.jsonl` (pegasus-monitord's `wfevents` plugin) for run status, job
-  tables, progress, and SSE updates. It does not start a monitor itself.
-- When neither file exists, it reads the run's stampede DB directly
-  (`services/stampede_reader.py`). That DB also says where each step ran (the
-  kickstart host), shown as "Ran on" and grouped as Studio pool, access point
-  or a cluster's domain.
+- Studio reads the run's stampede DB (`services/stampede_reader.py`), which
+  pegasus-monitord writes for every run, for run status, job tables, progress,
+  and SSE updates. It does not start a monitor itself. That DB also says where
+  each step ran (the kickstart host), shown as "Ran on" and grouped as Studio
+  pool, access point or a cluster's domain.
+- A legacy JSONL event log already in the run directory
+  (`workflow-events.jsonl` from the standalone `workflow-monitor --serve`, or
+  `wfevents.jsonl` from the monitord `wfevents` plugin) is read in preference,
+  but nothing in the image produces one. Pegasus 6.0's native
+  `pegasus-monitor` writes a `workflow-events.jsonl` in a different format;
+  the reader recognises and skips it, or the run would read "planning" with
+  zero jobs (`services/event_reader.py`, #656).
 - A step running much longer than the same step usually takes, in this run or
   earlier runs of the workflow, is flagged (`services/slow_steps.py`, #586).
 - Diagnostics use Pegasus CLI tools such as `pegasus-analyzer`.
@@ -511,6 +517,7 @@ Common endpoints:
 | `GET` | `/api/workflows/{run_id}/jobs/{job}/files` | A job's inputs and outputs, located (result / scratch / project) |
 | `GET` | `/api/workflows/{run_id}/files/info` `/files/content` | Describe files by name; serve one from its location |
 | `GET` | `/api/workflows/{run_id}/diagnosis` | Plain-language failure cards (cause, action, technical detail) |
+| `GET` | `/api/workflows/{run_id}/waiting` | Why jobs are held or idle, from native `pegasus-monitor --json`; on demand only (#662) |
 | `DELETE` | `/api/workflows/{run_id}` | **Destructive**: cancel if running, then remove the run's submit directory from disk |
 | `GET` | `/api/dashboard` | Aggregate landing-page snapshot |
 | `GET` | `/api/dashboard/onboarding` | Onboarding funnel (first seen → first workflow → first run → first success) |

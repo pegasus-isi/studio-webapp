@@ -46,6 +46,10 @@ export function statusTone(status: string): StatusTone {
     case "idle":
     case "held":
       return "warn";
+    // A step its run ended without: not waiting for anything (so not warn)
+    // and not a failure of its own (so not error).
+    case "unfinished":
+      return "off";
     default:
       return "off";
   }

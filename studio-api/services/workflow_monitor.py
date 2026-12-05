@@ -38,6 +38,7 @@ async def get_workflow_detail(run_dir: str) -> dict[str, Any]:
             "failed_jobs": 0,
             "running_jobs": 0,
             "queued_jobs": 0,
+            "unfinished_jobs": 0,
             "exec_site": None,
         }
     detail = event_detail(events)
@@ -74,7 +75,10 @@ async def get_workflow_jobs(run_dir: str) -> list[dict[str, Any]]:
             d = details.get(j.get("job_id"))
             if not d:
                 continue
-            for key in ("site", "duration", "stderr", "transformation", "maxrss", "host"):
+            for key in (
+                "site", "duration", "stderr", "transformation", "maxrss", "host",
+                "app_exitcode",
+            ):
                 if j.get(key) in (None, "") and d.get(key) is not None:
                     j[key] = d[key]
     return jobs
@@ -85,8 +89,8 @@ async def tail_workflow_events(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Yield a workflow_state snapshot whenever the run's counts change.
 
-    Every event source (workflow-events.jsonl, wfevents.jsonl, the stampede
-    DB) goes through get_workflow_detail, the same summary the runs list
+    Every event source (the stampede DB, or a legacy workflow-events.jsonl /
+    wfevents.jsonl) goes through get_workflow_detail, the same summary the runs list
     polls. Tailing workflow-events.jsonl directly used to forward its raw
     per-job events, which carry no counts, so the page's "running" read 0;
     and the file was looked for once, at connect, so one that appeared later
@@ -122,6 +126,7 @@ async def _poll_detail(run_dir: str) -> AsyncGenerator[dict[str, Any], None]:
                 "failed_jobs": stats.get("failed_jobs", 0),
                 "running_jobs": stats.get("running_jobs", 0),
                 "queued_jobs": stats.get("queued_jobs", 0),
+                "unfinished_jobs": stats.get("unfinished_jobs", 0),
             }
             prev_stats = stats
 
