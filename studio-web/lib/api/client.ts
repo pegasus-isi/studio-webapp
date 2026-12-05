@@ -634,6 +634,14 @@ export interface RunFlowSnapshot {
   stages?: RunFlowStage[];
   failure?: RunFlowFailure | null;
   run_dir?: string;
+  /** The run's id in the workflows list (braindump `wf_uuid`), for linking. */
+  run_id?: string;
+  /**
+   * When the run was sent, as wall-clock epoch seconds; null until then.
+   * Format it in the browser's timezone. `succeeded` means only that the run
+   * started, so this is shown as a time, not as a live status (#694).
+   */
+  submitted_at?: number | null;
   active: boolean;
 }
 
