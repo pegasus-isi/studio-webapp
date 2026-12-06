@@ -69,6 +69,15 @@ _JOB_RUNNING = 2
 _JOB_HELD = 5
 _JOB_DEMAND = (_JOB_IDLE, _JOB_RUNNING, _JOB_HELD)
 
+# JobUniverse codes that never take a pool slot: the schedd runs them itself.
+# Scheduler universe (7) is DAGMan; local universe (12) is Studio's own
+# planning step and the bookkeeping job HTCondor submits for every annex
+# (annex-local-universe.py), which is deferred to the end of the annex's
+# lease and so sits idle for the whole lease by design. Counted as demand,
+# that one job read as "1 step waiting" next to 78 free CPUs, and as an hour
+# of resource pressure (#698).
+_SCHEDD_SIDE_UNIVERSES = (7, 12)
+
 
 def _as_int(value: Any) -> int:
     try:
@@ -256,8 +265,11 @@ def summarize_queue(
         ad = _lower_keys(raw)
         status = _as_int(ad.get("jobstatus"))
         # total_jobs counts every ad the schedd still holds, removed and
-        # completed ones included: it is the size of the queue, not demand.
+        # completed ones and schedd-side universes included: it is the size
+        # of the queue, not demand.
         demand["total_jobs"] += 1
+        if _as_int(ad.get("jobuniverse")) in _SCHEDD_SIDE_UNIVERSES:
+            continue
         # Only demand gets a workflow bucket. While a DAG is torn down the
         # schedd keeps its Removed (3) and Completed (4) jobs for a while, and
         # bucketing those left an all-zero row in Resources -> Waiting work

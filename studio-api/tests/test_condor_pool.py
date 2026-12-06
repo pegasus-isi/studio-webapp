@@ -101,6 +101,32 @@ def test_queue_counts_and_requests():
     assert demand["held_reasons"] == ["No matching resources"]
 
 
+def test_queue_leaves_out_schedd_side_universes():
+    # An annex's bookkeeping job (local universe, deferred to the end of the
+    # lease) and DAGMan (scheduler universe) never take a pool slot. Counted,
+    # the annex job read as a step waiting an hour beside 78 free CPUs (#698).
+    now = 1_000_000.0
+    demand = condor_pool.summarize_queue(
+        [
+            _job(JobUniverse=12, QDate=996_000,
+                 Cmd="/usr/libexec/condor/annex/annex-local-universe.py"),
+            _job(JobUniverse=7, JobStatus=2, pegasus_wf_uuid="wf-1"),
+            _job(JobUniverse=12, JobStatus=5, HoldReason="local hold"),
+            _job(JobUniverse=5, QDate=999_700, pegasus_wf_uuid="wf-1"),
+        ],
+        now=now,
+    )
+    assert demand["total_jobs"] == 4
+    assert demand["idle_jobs"] == 1
+    assert demand["running_jobs"] == 0
+    assert demand["held_jobs"] == 0
+    assert demand["held_reasons"] == []
+    assert demand["idle_cpus_requested"] == 1
+    assert demand["oldest_idle_seconds"] == 300
+    assert demand["by_workflow"]["wf-1"]["running_jobs"] == 0
+    assert demand["by_workflow"]["wf-1"]["idle_jobs"] == 1
+
+
 def test_queue_keeps_each_hold_with_its_workflow():
     # The queue-wide held_reasons cannot say whose hold it is; "held" can, and
     # is what anything about a single run filters (#691).
