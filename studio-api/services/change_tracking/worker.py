@@ -25,6 +25,24 @@ history never credits the AI with the user's edit or vice versa.
 
 Every failure is logged and swallowed: change tracking is a recorder, and a
 broken recorder must never break a save.
+
+Research timing (``config.research_timing()``: research mode AND consent;
+otherwise everything below is v1, byte for byte):
+
+* quiet window 0.25 s, and a new event for a path whose previous event is
+  older than that seals the batch first — two saves are two code states even
+  when a busy sibling keeps the batch alive;
+* only project/path-scoped claim windows defer sealing (an all-projects
+  run_command window does not);
+* at seal the hinted regular files are read in a thread (the snapshot that
+  fixes the code state); the commit pass writes those bytes as blobs and
+  stages them through the index, instead of re-reading the disk;
+* attribution is resolved ``attribution_grace_s`` after the batch's last
+  event (the Jupyter hook claim arrives ~1 s after a save), then the batch
+  is queued; queued research batches are never folded, so they commit in
+  seal order;
+* each committed path emits a File.* research event carrying its own
+  observed time.
 """
 
 from __future__ import annotations
@@ -82,6 +100,37 @@ class _Attr:
 _UNKNOWN = _Attr()
 
 
+def _research_events():
+    # Lazy and optional: the research package must never be able to stop
+    # the tracker from importing.
+    from services.research import events as _events_mod
+    return _events_mod
+
+
+def _research_config():
+    from services.research import config as _rconfig
+    return _rconfig
+
+
+def _research_redact():
+    from services.research import redact as _redact
+    return _redact
+
+
+#: Events kept per path in a research batch: the first and the latest ones.
+_MAX_PATH_EVENTS = 32
+
+_INITIATOR_BY_ACTOR = {"user": "UserDirectAction", "unknown": "X-Unknown"}
+_FILE_EVENT = {"A": "File.Create", "M": "File.Edit", "T": "File.Edit",
+               "D": "File.Delete", "R": "File.Rename"}
+
+
+def _initiator(actor: str | None) -> str:
+    if actor and actor.startswith("ai:"):
+        return "ToolReaction"
+    return _INITIATOR_BY_ACTOR.get(actor or "unknown", "X-Unknown")
+
+
 def _ledger():
     # Imported lazily: the ledger is a sibling module that may be swapped or
     # reloaded in tests, and its import failing must not stop the tracker.
@@ -110,6 +159,63 @@ class _Pending:
     first_ts: float
     paths: dict[str, float] = field(default_factory=dict)
     overflow: bool = False
+    #: Research timing only (see the module docstring).
+    research: bool = False
+    #: rel → [(ts, kind)]: first event + the latest ones (bounded)
+    events: dict[str, list[tuple[float, str]]] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
+
+
+class _CaptureBudget:
+    """Bytes held by seal-time snapshots not yet committed (all projects).
+
+    Reserved by the capture thread, released after the commit pass (or when
+    the batch is dropped). Over budget, a file is simply not snapshotted and
+    takes v1's disk-staging path."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.used = 0
+
+    def reserve(self, n: int, limit: int) -> bool:
+        with self._lock:
+            if self.used + n > limit:
+                return False
+            self.used += n
+            return True
+
+    def release(self, n: int) -> None:
+        if n <= 0:
+            return
+        with self._lock:
+            self.used = max(0, self.used - n)
+
+
+_budget = _CaptureBudget()
+
+
+def _release_capture(sealed: "_Sealed") -> None:
+    """Give a batch's snapshot bytes back to the budget (idempotent)."""
+    task, sealed.capture_task = sealed.capture_task, None
+    if task is not None:
+        sealed.drop_captures = True
+
+        def done(fut: asyncio.Future) -> None:
+            with contextlib.suppress(BaseException):
+                _budget.release(fut.result()[1])
+
+        task.add_done_callback(done)
+    n, sealed.capture_bytes = sealed.capture_bytes, 0
+    _budget.release(n)
+    sealed.captures = {}
+
+
+@dataclass
+class _Capture:
+    """A path's content as read when its batch sealed."""
+    kind: str  # "file" | "deleted" | "secret"
+    data: bytes = b""
+    mode: str = "100644"
 
 
 @dataclass
@@ -125,6 +231,23 @@ class _Sealed:
     #: time, so it sees the claims as they were then); each resolves to more
     #: ``attrs``. resolve() folds them in before the commit reads attrs.
     tasks: list[asyncio.Future] = field(default_factory=list)
+    # --- research timing only ---
+    research: bool = False
+    overflow: bool = False
+    events: dict[str, list[tuple[float, str]]] = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
+    #: rel → event ts, attributed when the grace period ends
+    attr_paths: dict[str, float] = field(default_factory=dict)
+    attr_due: float = 0.0
+    #: The seal-time snapshot, running in a thread → (captures, bytes held)
+    capture_task: asyncio.Future | None = None
+    captures: dict[str, _Capture] = field(default_factory=dict)
+    capture_bytes: int = 0
+    #: The project was renamed after the snapshot started: its reads may
+    #: have hit the old folder's absence, so the snapshot is not trusted.
+    drop_captures: bool = False
+    #: Captured paths this pass actually staged from the snapshot.
+    staged_captures: set[str] = field(default_factory=set)
 
     def merge_attrs(self, attrs: dict[str, tuple[Any, float]]) -> None:
         for rel, (attr, ts) in attrs.items():
@@ -136,8 +259,34 @@ class _Sealed:
         self.tasks.extend(other.tasks)
         self.first_ts = min(self.first_ts, other.first_ts)
         self.force = self.force or other.force
+        if other.research:
+            # Only reached through _carry (research batches are never
+            # folded): keep the observations of both; self is the newer
+            # batch, so its snapshot wins where both have one.
+            for rel, evs in other.events.items():
+                mine = self.events.get(rel, [])
+                self.events[rel] = sorted(evs + mine)[-_MAX_PATH_EVENTS:]
+                self.counts[rel] = self.counts.get(rel, 0) + other.counts.get(rel, 0)
+            self.overflow = self.overflow or other.overflow
+            if other.capture_task is not None and other.capture_task is not self.capture_task:
+                # Its bytes are not needed: the newer snapshot or the disk
+                # stands in for them.
+                other.drop_captures = True
+            _release_capture(other)
 
     async def resolve(self) -> None:
+        if self.capture_task is not None:
+            task, self.capture_task = self.capture_task, None
+            try:
+                caps, nbytes = await task
+                self.capture_bytes = nbytes
+                if not self.drop_captures:
+                    self.captures = caps
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — no snapshot: v1 disk staging
+                log.warning("change_tracking_capture_failed",
+                            project_id=self.project_id, exc_info=True)
         while self.tasks:
             task = self.tasks.pop(0)
             try:
@@ -158,6 +307,8 @@ class _Filtered:
     #: left for a later pass by the per-pass byte budget
     skipped_files: int = 0
     skipped_bytes: int = 0
+    #: research only: (rel, (size, mtime_ns)) kept out for secret content
+    secrets: list[tuple[str, tuple[int, int]]] = field(default_factory=list)
 
 
 class ChangeTracker:
@@ -194,6 +345,12 @@ class ChangeTracker:
         self._carry: dict[str, _Sealed] = {}
         self._capped_logged: set[str] = set()
         self._symlink_warned: set[str] = set()
+        #: Research timing: sealed batches waiting out the attribution
+        #: grace period, FIFO per project (= seal order).
+        self._graced: dict[str, deque[_Sealed]] = {}
+        #: Research: (rel, size, mtime_ns) already reported as secret-skipped
+        #: (an untracked secret file stays a candidate on every pass).
+        self._redacted_seen: dict[str, set[tuple[str, int, int]]] = {}
 
     @property
     def running(self) -> bool:
@@ -297,6 +454,7 @@ class ChangeTracker:
         # lose its attribution. Bounded — shutdown must not hang on git.
         try:
             self._seal_all()
+            self._release_graced(time.time(), force=True)
             await asyncio.wait_for(self._drained(high_only=True), timeout=STOP_FLUSH_S)
         except (asyncio.TimeoutError, Exception):  # noqa: BLE001
             log.info("change_tracking_stop_flush_incomplete")
@@ -352,6 +510,9 @@ class ChangeTracker:
                 )
                 await asyncio.wait_for(asyncio.wrap_future(fut), timeout + 1)
                 return
+            # Batches waiting out the attribution grace go first, in seal
+            # order, attributed now: a flush means "commit everything now".
+            self._release_graced(time.time(), force=True, only=project_id)
             if project_id is not None:
                 pids = [project_id]
             else:
@@ -412,7 +573,15 @@ class ChangeTracker:
     def _forget(self, pid: str) -> None:
         """Drop every bit of in-memory state about a project's history."""
         self._pending.pop(pid, None)
-        self._carry.pop(pid, None)
+        c = self._carry.pop(pid, None)
+        if c is not None:
+            _release_capture(c)
+        for s in self._graced.pop(pid, ()):
+            _release_capture(s)
+        self._redacted_seen.pop(pid, None)
+        for kind, job in self._high:
+            if kind == "batch" and job.project_id == pid:
+                _release_capture(job)
         self._high = deque(
             j for j in self._high if not (j[0] == "batch" and j[1].project_id == pid)
         )
@@ -435,6 +604,8 @@ class ChangeTracker:
         if db is not None:
             rows = await db.delete_file_changes(pid)
         log.info("change_tracking_purged", project_id=pid, repo=had_repo, rows=rows)
+        self._emit("X-History.Purge", project_id=pid, initiator="UserDirectAction",
+                   payload={"repo": had_repo, "rows": rows})
         return {"repo": had_repo, "rows": rows}
 
     async def _purge_job(self, pid: str, done: asyncio.Future) -> None:
@@ -477,15 +648,44 @@ class ChangeTracker:
         if not self._running:
             return
         mono = time.monotonic()
-        for pid, rel, ts, _kind in hints:
+        wopen: dict[str, bool] = {}
+        research: bool | None = None
+        for pid, rel, ts, kind in hints:
             if self._tombstoned(pid):
                 continue
             p = self._pending.get(pid)
+            if p is not None and p.research and rel in p.events:
+                # Research split rule: this path's previous save has been
+                # quiet for a full window (a busy sibling kept the batch
+                # alive) — it is its own code state, so seal it now.
+                if ts - p.events[rel][-1][0] >= config.quiet_s():
+                    if pid not in wopen:
+                        wopen[pid] = self._window_open(pid, scoped_only=True)
+                    if not wopen[pid]:
+                        # By now this new write is on disk, so the old
+                        # batch must not snapshot `rel`: it would record the
+                        # new bytes as the earlier save. `rel` stays pending
+                        # in the new batch, which excludes it from the old
+                        # batch's pass; only the earlier save's File event is
+                        # lost (the tick normally seals before this).
+                        self._seal(pid, skip_capture=rel)
+                        p = None
             if p is None:
-                p = self._pending[pid] = _Pending(mono, mono, ts)
+                if research is None:
+                    research = config.research_timing()
+                p = self._pending[pid] = _Pending(mono, mono, ts, research=research)
             p.last_mono = mono
             if rel in p.paths or len(p.paths) < MAX_PENDING_PATHS:
                 p.paths[rel] = ts
+                if p.research:
+                    evs = p.events.get(rel)
+                    if evs is None:
+                        p.events[rel] = [(ts, kind)]
+                    else:
+                        evs.append((ts, kind))
+                        if len(evs) > _MAX_PATH_EVENTS:
+                            del evs[1]  # keep the first and the latest
+                    p.counts[rel] = p.counts.get(rel, 0) + 1
             else:
                 p.overflow = True
 
@@ -517,9 +717,21 @@ class ChangeTracker:
                 q.first_ts = min(q.first_ts, p.first_ts)
                 q.paths.update(p.paths)
                 q.overflow = q.overflow or p.overflow
+                for rel, evs in p.events.items():
+                    q.events[rel] = sorted(evs + q.events.get(rel, []))[-_MAX_PATH_EVENTS:]
+                    q.counts[rel] = q.counts.get(rel, 0) + p.counts.get(rel, 0)
+        graced = self._graced.pop(old, None)
+        if graced:
+            for g in graced:
+                g.project_id = new
+                # The snapshot may have read the folder mid-rename.
+                _release_capture(g)
+            self._graced[new] = deque([*graced, *self._graced.get(new, ())])
         for kind, payload in self._high:
             if kind == "batch" and payload.project_id == old:
                 payload.project_id = new
+                if payload.research:
+                    _release_capture(payload)
         self._low = deque(j for j in self._low if j != ("reconcile", old))
         self._low_set.discard(old)
         self._clean_index.discard(old)
@@ -529,8 +741,10 @@ class ChangeTracker:
         self._high.appendleft(("move", (old, new)))
         self._kick()
 
-    def _window_open(self, pid: str) -> bool:
+    def _window_open(self, pid: str, *, scoped_only: bool = False) -> bool:
         try:
+            if scoped_only:
+                return bool(_ledger().ledger.has_open_window(pid, scoped_only=True))
             return bool(_ledger().ledger.has_open_window(pid))
         except Exception:  # noqa: BLE001
             return False
@@ -572,14 +786,123 @@ class ChangeTracker:
         task.add_done_callback(self._attr_tasks.discard)
         sealed.tasks.append(task)
 
-    def _seal(self, pid: str, *, force: bool = False) -> _Sealed | None:
+    def _seal(
+        self, pid: str, *, force: bool = False, skip_capture: str | None = None
+    ) -> _Sealed | None:
         p = self._pending.pop(pid, None)
         if p is None:
             return None
         sealed = _Sealed(pid, p.first_ts, force=force)
-        self._attribute_into(sealed, pid, p.paths)
-        self._push_high(("batch", sealed))
+        if not p.research:
+            self._attribute_into(sealed, pid, p.paths)
+            self._push_high(("batch", sealed))
+            return sealed
+        sealed.research = True
+        sealed.overflow = p.overflow
+        sealed.events, sealed.counts = p.events, p.counts
+        sealed.attr_paths = dict(p.paths)
+        try:
+            rconfig = _research_config()
+            max_files, budget = rconfig.capture_max_files(), rconfig.capture_budget_bytes()
+            grace = rconfig.attribution_grace_s()
+        except Exception:  # noqa: BLE001
+            max_files, budget, grace = 0, 0, 0.0
+        rels = [] if p.overflow or len(p.events) > max_files else sorted(
+            r for r in p.events if r != skip_capture)
+        if rels and self._root and not force:
+            # The snapshot that fixes this save's code state: read now (in a
+            # thread), written as blobs by the worker in the commit pass.
+            sealed.capture_task = asyncio.ensure_future(asyncio.to_thread(
+                self._capture_files, os.path.join(self._root, pid), rels, budget,
+            ))
+            self._attr_tasks.add(sealed.capture_task)
+            sealed.capture_task.add_done_callback(self._attr_tasks.discard)
+        sealed.attr_due = max(p.paths.values(), default=time.time()) + grace
+        if force:
+            self._attribute_into(sealed, pid, sealed.attr_paths)
+            self._push_high(("batch", sealed))
+        else:
+            self._graced.setdefault(pid, deque()).append(sealed)
         return sealed
+
+    @staticmethod
+    def _capture_files(
+        work: str, rels: list[str], budget: int
+    ) -> tuple[dict[str, _Capture], int]:
+        """Read the batch's regular files (thread). Paths not captured —
+        ignored, symlinks, dirs, specials, too big, over budget, unreadable —
+        take v1's disk path at commit time. Returns (captures, bytes held)."""
+        caps: dict[str, _Capture] = {}
+        held = 0
+        cap = config.max_file_bytes()
+        try:
+            secret_check = _research_redact().has_high_confidence_secret
+        except Exception:  # noqa: BLE001
+            secret_check = None
+        for rel in rels:
+            if not rel or config.is_ignored(rel):
+                continue
+            full = os.path.join(work, rel)
+            try:
+                st = os.lstat(full)
+            except (FileNotFoundError, NotADirectoryError):
+                caps[rel] = _Capture("deleted")
+                continue
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
+                continue
+            if _budget.used + st.st_size > budget:
+                continue  # over budget: v1 disk staging for this one
+            try:
+                fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0))
+                try:
+                    fst = os.fstat(fd)
+                    if not stat.S_ISREG(fst.st_mode):
+                        raise OSError("not a regular file")
+                    chunks: list[bytes] = []
+                    size = 0
+                    while size <= cap:
+                        chunk = os.read(fd, min(1 << 20, cap + 1 - size))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        size += len(chunk)
+                    data = b"".join(chunks)
+                    mode = fst.st_mode
+                finally:
+                    os.close(fd)
+            except OSError:
+                continue
+            if len(data) > cap:
+                continue
+            if secret_check is not None and secret_check(data):
+                caps[rel] = _Capture("secret")
+                continue
+            if not _budget.reserve(len(data), budget):
+                continue
+            held += len(data)
+            caps[rel] = _Capture("file", data, "100755" if mode & stat.S_IXUSR else "100644")
+        return caps, held
+
+    def _release_graced(self, now: float, *, force: bool = False,
+                        only: str | None = None) -> None:
+        """Queue the research batches whose grace period is over (all of
+        them when ``force``), attributing them now — the ledger has the late
+        hook claim by then. No-op when nothing waits (always, research off)."""
+        if not self._graced:
+            return
+        for pid in list(self._graced):
+            if only is not None and pid != only:
+                continue
+            q = self._graced[pid]
+            while q and (force or q[0].attr_due <= now):
+                s = q.popleft()
+                self._attribute_into(s, pid, s.attr_paths)
+                self._push_high(("batch", s))
+            if not q:
+                del self._graced[pid]
 
     def _seal_all(self) -> None:
         for pid in list(self._pending):
@@ -591,9 +914,13 @@ class ChangeTracker:
         for pid, p in list(self._pending.items()):
             if mono - p.last_mono < quiet and mono - p.first_mono < max_wait:
                 continue
-            if mono - p.first_mono < WINDOW_MAX_DEFER_S and self._window_open(pid):
+            if mono - p.first_mono < WINDOW_MAX_DEFER_S and (
+                self._window_open(pid, scoped_only=True) if p.research
+                else self._window_open(pid)
+            ):
                 continue
             self._seal(pid)
+        self._release_graced(time.time())
         if mono >= self._next_liveness:
             self._next_liveness = mono + LIVENESS_S
             if (
@@ -612,7 +939,11 @@ class ChangeTracker:
 
     async def _ticker(self) -> None:
         while True:
-            await asyncio.sleep(max(0.02, min(0.25, config.quiet_s() / 4)))
+            # Research timing ticks finer: a save's snapshot is taken at the
+            # first tick after its quiet window, and the next save may follow
+            # within a few hundred ms.
+            div = 10 if self._graced or any(p.research for p in self._pending.values()) else 4
+            await asyncio.sleep(max(0.02, min(0.25, config.quiet_s() / div)))
             try:
                 self._tick()
             except Exception:  # noqa: BLE001
@@ -652,13 +983,16 @@ class ChangeTracker:
     def _next_job(self) -> tuple[str, Any] | None:
         if self._high:
             kind, payload = self._high.popleft()
-            if kind == "batch":
+            if kind == "batch" and not payload.research:
                 # Fold every other queued batch for this project into this
                 # one: a single commit pass covers them all anyway, and this
-                # way it has all their seal-time attributions.
+                # way it has all their seal-time attributions. Research
+                # batches are never folded (nor folded into): each is one
+                # save's code state, committed in seal order.
                 keep: deque[tuple[str, Any]] = deque()
                 for job in self._high:
-                    if job[0] == "batch" and job[1].project_id == payload.project_id:
+                    if (job[0] == "batch" and job[1].project_id == payload.project_id
+                            and not job[1].research):
                         payload.merge(job[1])
                     else:
                         keep.append(job)
@@ -677,7 +1011,7 @@ class ChangeTracker:
             if not high_only:
                 empty = empty and not self._low
             if pending:
-                empty = empty and not self._pending
+                empty = empty and not self._pending and not self._graced
             if empty:
                 return
             await asyncio.sleep(0.02)
@@ -728,6 +1062,8 @@ class ChangeTracker:
             if moved and self._db is not None:
                 await self._db.rename_file_changes_project(old, new)
             log.info("change_tracking_project_renamed", old=old, new=new, moved=moved)
+            self._emit("X-Project.Rename", project_id=new, initiator="UserDirectAction",
+                       payload={"old_project_id": old, "moved": moved})
         except Exception:  # noqa: BLE001
             log.warning("change_tracking_rename_failed", old=old, new=new, exc_info=True)
         await self._commit_project(new, None)
@@ -770,6 +1106,39 @@ class ChangeTracker:
             return {""}
         return set(p.paths)
 
+    def _has_research_work(self, pid: str) -> bool:
+        if self._graced.get(pid):
+            return True
+        p = self._pending.get(pid)
+        if p is not None and p.research:
+            return True
+        return any(k == "batch" and j.project_id == pid and j.research
+                   for k, j in self._high)
+
+    def _research_excluded(self, pid: str, sealed: _Sealed | None) -> set[str] | None:
+        """Research counterpart of _excluded: every path some *later* save of
+        this project still has to commit — pending, waiting out the grace,
+        or queued. Those saves get their own passes with their own
+        snapshots; taking their paths from disk now would commit a later
+        state under this save (or, for a reconcile, run ahead of them and
+        make their older snapshot look like a revert)."""
+        ex: set[str] = set()
+        p = self._pending.get(pid)
+        later: list[Any] = []
+        if p is not None:
+            if p.overflow:
+                return {""}
+            ex.update(p.paths)
+        later.extend(self._graced.get(pid, ()))
+        later.extend(j for k, j in self._high
+                     if k == "batch" and j.project_id == pid and j.research and j is not sealed)
+        for s in later:
+            if s.overflow:
+                return {""}
+            ex.update(s.attr_paths)
+            ex.update(s.attrs)
+        return ex or None
+
     @staticmethod
     def _filter_candidates(
         work: str,
@@ -777,6 +1146,7 @@ class ChangeTracker:
         excluded: set[str] | None,
         first: set[str] | None = None,
         budget: int | None = None,
+        research: bool = False,
     ) -> _Filtered:
         """What of git's candidate list gets staged. Runs in a thread: one
         lstat per path.
@@ -785,9 +1155,17 @@ class ChangeTracker:
         config.max_project_bytes); files beyond it are counted, not taken.
         ``first``: paths to take before the rest (the live batch's), so the
         edit someone just made is never the one the budget pushes out.
+        ``research``: also keep out regular files whose first MiB holds a
+        high-confidence secret (listed in ``res.secrets``, path only).
         """
         cap = config.max_file_bytes()
         res = _Filtered()
+        secret_check = None
+        if research:
+            try:
+                secret_check = _research_redact().has_high_confidence_secret
+            except Exception:  # noqa: BLE001
+                secret_check = None
         if first:
             cands = sorted(cands, key=lambda r: r not in first)
         used = 0
@@ -820,6 +1198,18 @@ class ChangeTracker:
                     res.skipped_files += 1
                     res.skipped_bytes += st.st_size
                     continue
+                if secret_check is not None:
+                    try:
+                        with open(os.path.join(work, rel), "rb",
+                                  opener=lambda f, fl: os.open(
+                                      f, fl | getattr(os, "O_NOFOLLOW", 0)
+                                      | getattr(os, "O_NONBLOCK", 0))) as fh:
+                            head = fh.read(1024 * 1024)
+                    except OSError:
+                        continue
+                    if secret_check(head):
+                        res.secrets.append((rel, (st.st_size, st.st_mtime_ns)))
+                        continue
                 used += st.st_size
                 res.paths.append(rel)
                 res.sizes[rel] = st.st_size
@@ -832,12 +1222,36 @@ class ChangeTracker:
         work: str,
         excluded: set[str] | None,
         first: set[str] | None = None,
+        *,
+        research: bool = False,
     ) -> _Filtered:
         cands = await store.list_candidates(pid, work)
-        return await asyncio.to_thread(
+        if not research:
+            return await asyncio.to_thread(
+                self._filter_candidates, work, cands,
+                set(excluded) if excluded else None, first, config.max_project_bytes(),
+            )
+        res = await asyncio.to_thread(
             self._filter_candidates, work, cands,
-            set(excluded) if excluded else None, first, config.max_project_bytes(),
+            set(excluded) if excluded else None, first, config.max_project_bytes(), True,
         )
+        for rel, sig in res.secrets:
+            self._note_secret(pid, rel, sig)
+        return res
+
+    def _note_secret(self, pid: str, rel: str, sig: tuple[int, int] | None = None) -> None:
+        """A file kept out of the shadow repo for its content: log and emit
+        X-Research.Redacted once per (path, version) — path only."""
+        key = (rel, *(sig or (-1, -1)))
+        seen = self._redacted_seen.setdefault(pid, set())
+        if key in seen:
+            return
+        if len(seen) > 10_000:
+            seen.clear()
+        seen.add(key)
+        log.info("change_tracking_secret_skipped", project_id=pid)
+        self._emit("X-Research.Redacted", project_id=pid, path=rel, initiator="ToolReaction",
+                   payload={"reason": "secret-content"})
 
     def _note_capped(self, pid: str, res: _Filtered) -> None:
         """The byte budget left files for later: say so (once per project
@@ -868,6 +1282,23 @@ class ChangeTracker:
                         exc_info=not isinstance(e, store.GitError))
 
     async def _commit_project_inner(self, pid: str, work: str, sealed: _Sealed | None) -> None:
+        try:
+            await self._commit_project_pass(pid, work, sealed)
+        finally:
+            if sealed is not None and sealed.research:
+                # The snapshot's bytes are in the repo (or abandoned): give
+                # them back to the budget.
+                _release_capture(sealed)
+
+    async def _stage_captures(self, pid: str, caps: dict[str, _Capture]) -> None:
+        files = [(rel, c) for rel, c in sorted(caps.items()) if c.kind == "file"]
+        removals = [rel for rel, c in sorted(caps.items()) if c.kind == "deleted"]
+        shas = await store.hash_objects(pid, [c.data for _, c in files])
+        await store.stage_blobs(
+            pid, [(c.mode, sha, rel) for (rel, c), sha in zip(files, shas)], removals,
+        )
+
+    async def _commit_project_pass(self, pid: str, work: str, sealed: _Sealed | None) -> None:
         carried = self._carry.pop(pid, None)
         if carried is not None:
             if sealed is None:
@@ -904,10 +1335,29 @@ class ChangeTracker:
         if pid not in self._clean_index:
             await store.reset_index(pid, work)
             self._clean_index.add(pid)
-        excluded = self._excluded(pid, sealed)
+        # Research: this batch is one save's code state, staged from its
+        # snapshot. A forced batch (flush) is v1's "everything on disk now".
+        research = sealed is not None and sealed.research and not sealed.force
+        scan_research = config.research_timing()
+        if research or (
+            not (sealed is not None and sealed.force) and self._has_research_work(pid)
+        ):
+            excluded = self._research_excluded(pid, sealed)
+        else:
+            excluded = self._excluded(pid, sealed)
         if sealed is not None:
             await sealed.resolve()
         hinted = set(sealed.attrs) if sealed else set()
+        caps: dict[str, _Capture] = {}
+        secret_rels: set[str] = set()
+        if research and sealed is not None:
+            for rel, c in sealed.captures.items():
+                if c.kind == "secret":
+                    secret_rels.add(rel)
+                else:
+                    caps[rel] = c
+            for rel in sorted(secret_rels):
+                self._note_secret(pid, rel)
 
         # head(), not "a repo dir exists": ensure_repo has just created one,
         # and a first pass that failed after `git init` (timeout, full disk)
@@ -917,8 +1367,8 @@ class ChangeTracker:
             # record its current state as a baseline (not indexed as
             # changes — nobody "created" those files just now), minus the
             # paths a live event is about, which get a normal commit below.
-            base_ex = (excluded or set()) | hinted
-            res = await self._candidates(pid, work, base_ex or None)
+            base_ex = (excluded or set()) | hinted | set(caps) | secret_rels
+            res = await self._candidates(pid, work, base_ex or None, research=scan_research)
             await store.stage(pid, work, res.paths, res.sizes)
             if res.skipped_files:
                 # Over the byte budget: the staged share stays in the index
@@ -935,8 +1385,25 @@ class ChangeTracker:
             msg = store.commit_message(pid, changes, "unknown", "none", None, baseline=True)
             sha = await store.write_commit(pid, tree, None, msg, "unknown", time.time())
             log.info("change_tracking_baseline", project_id=pid, commit=sha, files=len(changes))
+            self._emit("X-CodeState.Baseline", project_id=pid, code_state_id=sha,
+                       tree_sha=tree, initiator="ToolReaction", payload={"files": len(changes)})
 
-        res = await self._candidates(pid, work, excluded, hinted)
+        if caps:
+            try:
+                await self._stage_captures(pid, caps)
+            except store.GitError as e:
+                # Fall back to v1 for these paths: whatever is on disk now.
+                log.warning("change_tracking_capture_stage_failed", project_id=pid,
+                            error=str(e)[:300])
+                await store.reset_index(pid, work)
+                caps = {}
+        if sealed is not None:
+            sealed.staged_captures = set(caps)
+        skip = set(caps) | secret_rels
+        if skip:
+            excluded = (set(excluded) if excluded else set()) | skip
+
+        res = await self._candidates(pid, work, excluded, hinted, research=scan_research)
         if res.paths:
             try:
                 await store.stage(pid, work, res.paths, res.sizes)
@@ -944,7 +1411,9 @@ class ChangeTracker:
                 # Something changed shape between listing and staging (a
                 # file became a folder...): list again and retry once.
                 await store.reset_index(pid, work)
-                res = await self._candidates(pid, work, excluded, hinted)
+                if caps:
+                    await self._stage_captures(pid, caps)
+                res = await self._candidates(pid, work, excluded, hinted, research=scan_research)
                 await store.stage(pid, work, res.paths, res.sizes)
         changes = await store.staged_changes(pid, work)
         if changes:
@@ -967,6 +1436,7 @@ class ChangeTracker:
         changes: list[store.Change],
         sealed: _Sealed | None,
         terminals: Any,
+        attrs_out: dict[str, Any] | None = None,
     ) -> dict[tuple[str, str, str | None], list[tuple[store.Change, float]]]:
         """Attribute each change and group by (actor, source, session).
         Runs in a thread: an lstat and a ledger match per path."""
@@ -996,6 +1466,8 @@ class ChangeTracker:
                 getattr(attr, "session_id", None),
             )
             groups.setdefault(key, []).append((c, ts))
+            if attrs_out is not None:
+                attrs_out[c.path] = attr
         return groups
 
     async def _commit_changes(
@@ -1005,8 +1477,11 @@ class ChangeTracker:
         changes: list[store.Change],
         sealed: _Sealed | None,
     ) -> None:
+        # Research events need each change's full attribution (conversation,
+        # operation); None when nothing would be emitted (research off).
+        attr_map: dict[str, Any] | None = {} if self._emitting() else None
         groups = await asyncio.to_thread(
-            self._group_changes, pid, work, changes, sealed, self._terminals()
+            self._group_changes, pid, work, changes, sealed, self._terminals(), attr_map
         )
 
         ordered = sorted(groups.items(), key=lambda kv: max(ts for _, ts in kv[1]))
@@ -1018,10 +1493,16 @@ class ChangeTracker:
             ts = max(t for _, t in items)
             parent = await store.head(pid)
             tree = await store.tree_for(pid, group, whole_index=whole, work_tree=work)
-            msg = store.commit_message(pid, group, actor, source, session)
+            extra = None
+            if sealed is not None and sealed.research:
+                extra = [("Studio-Observed-Ms", str(int(round(ts * 1000))))]
+            msg = store.commit_message(pid, group, actor, source, session,
+                                       extra_trailers=extra)
             sha = await store.write_commit(pid, tree, parent, msg, actor, ts)
             rows.extend(store.change_rows(pid, sha, _iso(ts), group, actor, source,
                                           session, sizes))
+            if attr_map is not None:
+                self._emit_file_events(pid, sha, parent, tree, items, attr_map, sealed, sizes)
             log.info("change_tracking_commit", project_id=pid, commit=sha[:12],
                      actor=actor, actor_source=source, files=len(group))
         if rows and self._db is not None:
@@ -1031,6 +1512,94 @@ class ChangeTracker:
                 log.warning("change_tracking_index_write_failed", project_id=pid,
                             exc_info=True)
         await self._maybe_gc(pid)
+
+    # --- research events ---------------------------------------------------------
+
+    @staticmethod
+    def _emitting() -> bool:
+        try:
+            return bool(_research_events().source_active("files"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    @staticmethod
+    def _emit(event_type: str, **kw: Any) -> None:
+        """events.emit for source "files"; never raises (emit itself never
+        does, but the import might)."""
+        try:
+            _research_events().emit(event_type, source="files", **kw)
+        except Exception:  # noqa: BLE001
+            log.debug("change_tracking_research_emit_failed", exc_info=True)
+
+    def _emit_file_events(
+        self,
+        pid: str,
+        sha: str,
+        parent: str | None,
+        tree: str,
+        items: list[tuple[store.Change, float]],
+        attr_map: dict[str, Any],
+        sealed: _Sealed | None,
+        sizes: dict[str, int],
+    ) -> None:
+        """One File.* event per change of the commit just written. Its ts is
+        the path's last observed watcher event (ms); a change no event
+        announced (reconcile, missed event) gets the commit's time and
+        ``observed: false``."""
+        try:
+            for c, ts in items:
+                etype = _FILE_EVENT.get(c.status, "File.Edit")
+                attr = attr_map.get(c.path)
+                actor = getattr(attr, "actor", None) or "unknown"
+                source = getattr(attr, "actor_source", None) or "none"
+                session = getattr(attr, "session_id", None)
+                operation = getattr(attr, "operation", None)
+                detail = getattr(attr, "detail", None)
+                evs = sealed.events.get(c.path) if sealed is not None else None
+                payload: dict[str, Any] = {
+                    "observed": bool(evs),
+                    "captured": sealed is not None and c.path in sealed.staged_captures,
+                    "parent_commit": parent,
+                }
+                if evs:
+                    payload["first_observed_ms"] = int(round(evs[0][0] * 1000))
+                    payload["n_fs_events"] = (sealed.counts.get(c.path, len(evs))
+                                              if sealed is not None else len(evs))
+                    payload["fs_kinds"] = sorted({k for _, k in evs})
+                if c.status != "D":
+                    payload["bytes"] = sizes.get(c.dst_sha)
+                    payload["mode"] = c.dst_mode
+                if operation:
+                    payload["operation"] = operation
+                edit_type = None
+                if etype == "File.Edit":
+                    edit_type = "X-Restore" if operation == "restore" else "GenericEdit"
+                if operation == "restore" and detail:
+                    payload["restore_source_commit"] = detail
+                if c.status == "R":
+                    path, dest = c.old_path, c.path
+                else:
+                    path, dest = c.path, None
+                self._emit(
+                    etype,
+                    ts=evs[-1][0] if evs else ts,
+                    initiator=_initiator(actor),
+                    actor=actor,
+                    actor_source=source,
+                    project_id=pid,
+                    path=path,
+                    dest_path=dest,
+                    code_state_id=sha,
+                    tree_sha=tree,
+                    # For the builtin chat the session is the request id.
+                    request_id=session if actor == "ai:pegasus-chat" else None,
+                    conversation_id=getattr(attr, "conversation_id", None),
+                    edit_type=edit_type,
+                    payload=payload,
+                )
+        except Exception:  # noqa: BLE001 — a recorder problem, never a commit problem
+            log.warning("change_tracking_research_events_failed", project_id=pid,
+                        exc_info=True)
 
     async def _maybe_gc(self, pid: str) -> None:
         mono = time.monotonic()
