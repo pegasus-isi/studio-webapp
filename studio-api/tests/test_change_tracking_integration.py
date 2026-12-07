@@ -597,6 +597,8 @@ def test_off_switch(tracking):
             "actor": "user", "actor_source": "hook"})
         assert claim.status_code == 204
         assert not shadow_repo(c, "proj-j").exists()
+        # Nor does the research instrument leave anything behind.
+        assert not (c.home / ".studio" / "research").exists()
 
 
 def test_actors_split_into_separate_commits(tracking_client):

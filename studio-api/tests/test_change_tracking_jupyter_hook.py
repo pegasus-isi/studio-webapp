@@ -100,6 +100,14 @@ def test_config_registers_post_save_hook(monkeypatch):
     assert callable(hook)
 
 
+def test_config_leaves_kernel_connection_alone_without_research(monkeypatch):
+    # Research mode off (the default): Jupyter's kernel websocket class stays
+    # Jupyter's own.
+    monkeypatch.delenv("STUDIO_RESEARCH_MODE", raising=False)
+    cfg = _load_config()
+    assert "kernel_websocket_connection_class" not in cfg.ServerApp.__dict__
+
+
 def test_hook_posts_claim(stub_api, tmp_path):
     hook = _hook()
     os_path = str(tmp_path / "workflows" / "p" / "analysis.ipynb")

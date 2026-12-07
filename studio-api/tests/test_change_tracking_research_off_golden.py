@@ -52,7 +52,7 @@ from tests.test_change_tracking_integration import (  # noqa: F401  (fixture imp
     settle,
     shadow_repo,
     tracking,
-    wait_for,
+
 )
 
 GOLDEN = Path(__file__).resolve().parent / "fixtures" / "research" / "off_golden.json"
