@@ -51,6 +51,44 @@ def _change_tracking_off(request, monkeypatch):
     monkeypatch.setenv("STUDIO_CHANGE_TRACKING", "0")
 
 
+_STUDY_ENV = ("STUDY_SALT", "STUDY_PARTICIPANT_ID", "STUDY_EXPORT_KEY")
+
+
+def _reset_research_events() -> None:
+    # Guarded: the research package may not exist (v1 checkout) or may fail to
+    # import on a partial merge; neither should break unrelated tests.
+    try:
+        from services.research import events
+    except Exception:
+        return
+    reset = getattr(events, "_reset_for_tests", None)
+    if reset is not None:
+        reset()
+
+
+@pytest.fixture(autouse=True)
+def _research_off(request, monkeypatch):
+    """Keep the research event log off in every test that is not about it.
+
+    A developer shell (or CI) with STUDIO_RESEARCH_MODE=1 or STUDY_* set must
+    not turn every `client` lifespan into a research session writing
+    ~/.studio/research/events.db, and a writer thread left running by one
+    test must not record the next test's events. The research suites opt
+    back in by module name and set their own environment.
+    """
+    module = getattr(request.node, "module", None)
+    name = module.__name__.rsplit(".", 1)[-1] if module is not None else ""
+    if name.startswith("test_change_tracking_research"):
+        yield
+        return
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
+    for var in _STUDY_ENV:
+        monkeypatch.delenv(var, raising=False)
+    _reset_research_events()
+    yield
+    _reset_research_events()
+
+
 @pytest.fixture
 def tmp_db(tmp_path):
     """Create a temporary SQLite database path."""

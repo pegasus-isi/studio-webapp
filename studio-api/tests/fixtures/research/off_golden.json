@@ -1,0 +1,278 @@
+{
+  "_comment": "Research-off golden: change tracking v1 (1721619) output for the scripted session in test_change_tracking_research_off_golden.py. Commit shas and timestamps are excluded; blob/tree shas are content hashes and must match exactly.",
+  "_regenerate": "cd studio-api && STUDIO_REGEN_OFF_GOLDEN=1 python -m pytest -q -p no:cacheprovider tests/test_change_tracking_research_off_golden.py  (against a `git worktree add <dir> 1721619` checkout of v1)",
+  "commits": [
+    {
+      "author": [
+        "user",
+        "user@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "create main.py\n\nStudio-Project: lab1\nStudio-Actor: user\nStudio-Actor-Source: explicit\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "user",
+          "actor_source": "explicit",
+          "bytes": 194,
+          "change_type": "create",
+          "old_path": null,
+          "path": "main.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "cc4e0123142170744b12f6a68d43da7d8be78f26",
+          "main.py"
+        ]
+      ],
+      "tree_sha": "34b7271eefc4e0053f320a68843ee9c962135cdf"
+    },
+    {
+      "author": [
+        "user",
+        "user@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "modify main.py\n\nStudio-Project: lab1\nStudio-Actor: user\nStudio-Actor-Source: explicit\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "user",
+          "actor_source": "explicit",
+          "bytes": 222,
+          "change_type": "modify",
+          "old_path": null,
+          "path": "main.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "main.py"
+        ]
+      ],
+      "tree_sha": "c57903f782ec79f9953c88c8145a87d2cb3ba827"
+    },
+    {
+      "author": [
+        "user",
+        "user@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "create util.py\n\nStudio-Project: lab1\nStudio-Actor: user\nStudio-Actor-Source: explicit\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "user",
+          "actor_source": "explicit",
+          "bytes": 182,
+          "change_type": "create",
+          "old_path": null,
+          "path": "util.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "main.py"
+        ],
+        [
+          "100644",
+          "blob",
+          "415d7c2fbe5ca0c9054da60f2c0a92329c167d24",
+          "util.py"
+        ]
+      ],
+      "tree_sha": "03b9b8fc11b67086365e5b83cce4803ecf8df77b"
+    },
+    {
+      "author": [
+        "user",
+        "user@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "modify util.py\n\nStudio-Project: lab1\nStudio-Actor: user\nStudio-Actor-Source: explicit\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "user",
+          "actor_source": "explicit",
+          "bytes": 208,
+          "change_type": "modify",
+          "old_path": null,
+          "path": "util.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "main.py"
+        ],
+        [
+          "100644",
+          "blob",
+          "1c3afe3afdf6600fa457ca4e9b59beeddf66d43d",
+          "util.py"
+        ]
+      ],
+      "tree_sha": "096e99bd8f0503b5a14b75949c3832158ec16e48"
+    },
+    {
+      "author": [
+        "unknown",
+        "unknown@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "create notes.txt\n\nStudio-Project: lab1\nStudio-Actor: unknown\nStudio-Actor-Source: none\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "unknown",
+          "actor_source": "none",
+          "bytes": 38,
+          "change_type": "create",
+          "old_path": null,
+          "path": "notes.txt",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "main.py"
+        ],
+        [
+          "100644",
+          "blob",
+          "6c835286642e8a44e294f54e94beeee9a058927e",
+          "notes.txt"
+        ],
+        [
+          "100644",
+          "blob",
+          "1c3afe3afdf6600fa457ca4e9b59beeddf66d43d",
+          "util.py"
+        ]
+      ],
+      "tree_sha": "805c2d926764b977bb35cd06255319d59f21d90e"
+    },
+    {
+      "author": [
+        "unknown",
+        "unknown@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "rename app.py\n\nStudio-Project: lab1\nStudio-Actor: unknown\nStudio-Actor-Source: none\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "unknown",
+          "actor_source": "none",
+          "bytes": 222,
+          "change_type": "rename",
+          "old_path": "main.py",
+          "path": "app.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "app.py"
+        ],
+        [
+          "100644",
+          "blob",
+          "6c835286642e8a44e294f54e94beeee9a058927e",
+          "notes.txt"
+        ],
+        [
+          "100644",
+          "blob",
+          "1c3afe3afdf6600fa457ca4e9b59beeddf66d43d",
+          "util.py"
+        ]
+      ],
+      "tree_sha": "c478f21eddd7f9b0434e57f7dff7b02149cd2b30"
+    },
+    {
+      "author": [
+        "user",
+        "user@studio.invalid"
+      ],
+      "committer": [
+        "Studio Change Tracking",
+        "change-tracking@studio.invalid"
+      ],
+      "message": "modify util.py\n\nStudio-Project: lab1\nStudio-Actor: user\nStudio-Actor-Source: explicit\nStudio-Session: -",
+      "rows": [
+        {
+          "actor": "user",
+          "actor_source": "explicit",
+          "bytes": 182,
+          "change_type": "modify",
+          "old_path": null,
+          "path": "util.py",
+          "project_id": "lab1",
+          "session_id": null
+        }
+      ],
+      "tree": [
+        [
+          "100644",
+          "blob",
+          "511a305da77812d9ef3b1f085c19e6de5d14a195",
+          "app.py"
+        ],
+        [
+          "100644",
+          "blob",
+          "6c835286642e8a44e294f54e94beeee9a058927e",
+          "notes.txt"
+        ],
+        [
+          "100644",
+          "blob",
+          "415d7c2fbe5ca0c9054da60f2c0a92329c167d24",
+          "util.py"
+        ]
+      ],
+      "tree_sha": "8c1f662e53291cd51b67f4d7a9ae6eea4642c846"
+    }
+  ]
+}
