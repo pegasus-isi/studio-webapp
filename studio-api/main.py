@@ -29,6 +29,7 @@ from routers import (
     pegasus_bot,
     provisioning,
     research,
+    research_export,
     settings,
     terminal,
     tools,
@@ -430,14 +431,7 @@ app.include_router(marketplace.router)
 app.include_router(history.router)
 app.include_router(research.router)
 
-# The export endpoint lives in its own module (built separately); until it is
-# merged, the app runs without it.
-try:
-    from routers import research_export  # noqa: E402
-except ImportError:
-    research_export = None  # type: ignore[assignment]
-if research_export is not None:
-    app.include_router(research_export.router)
+app.include_router(research_export.router)
 
 
 @app.get("/api/whoami")
