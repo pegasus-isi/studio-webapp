@@ -24,32 +24,9 @@
 import type { WorkflowParam } from "@/lib/api/client";
 import { FilePicker } from "@/components/workflows/file-picker";
 
-export type ParamValues = Record<string, string | boolean>;
-
-/** Turn form values into the flag-formatted argv the generator expects. */
-export function buildArgs(
-  params: WorkflowParam[],
-  values: ParamValues
-): string[] {
-  const args: string[] = [];
-  for (const p of params) {
-    const v = values[p.dest];
-    if (p.is_flag) {
-      if (v === true) args.push(p.flag);
-    } else {
-      const s = (v ?? "").toString().trim();
-      if (s === "") continue;
-      if (p.multiple) {
-        // argparse wants one token per value. Commas are accepted as well as
-        // spaces because "1,7,30" is what people type into a single field.
-        args.push(p.flag, ...s.split(/[\s,]+/).filter(Boolean));
-      } else {
-        args.push(p.flag, s);
-      }
-    }
-  }
-  return args;
-}
+// Lives in lib/ so vitest covers it (#700); re-exported for existing callers.
+export { buildArgs, type ParamValues } from "@/lib/workflows/build-args";
+import type { ParamValues } from "@/lib/workflows/build-args";
 
 /**
  * Required parameters the user hasn't filled in, as display labels.
