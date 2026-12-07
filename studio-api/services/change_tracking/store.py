@@ -740,6 +740,42 @@ async def staged_changes(project_id: str, work_tree: str | None) -> list[Change]
     return parse_raw(out)
 
 
+async def hash_objects(project_id: str, blobs: list[bytes]) -> list[str]:
+    """Write each blob into the shadow repo; their shas, in order.
+
+    ``--no-filters``: the bytes are stored exactly as captured (no EOL or
+    clean filter could apply anyway, but say so). One git per blob; the
+    worker calls this with at most capture_max_files() blobs per batch.
+    """
+    shas: list[str] = []
+    for data in blobs:
+        timeout = config.git_timeout_s() + len(data) / _STAGE_BYTES_PER_S
+        out = await git(project_id, "hash-object", "-w", "--stdin", "--no-filters",
+                        stdin=data, timeout=timeout)
+        sha = out.decode().strip()
+        if not re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            raise GitError("hash-object returned no object id")
+        shas.append(sha)
+    return shas
+
+
+async def stage_blobs(
+    project_id: str, entries: list[tuple[str, str, str]], removals: list[str]
+) -> None:
+    """Stage already-written blobs: ``(mode, sha, rel)`` entries and
+    removals, in one ``update-index -z --index-info`` call (the record
+    format tree_for uses). The research path stages a save's captured bytes
+    this way instead of re-reading the disk at commit time. Raises GitError.
+    """
+    if not entries and not removals:
+        return
+    zero = "0" * 40
+    records = [f"{mode} {sha}\t{rel}" for mode, sha, rel in entries]
+    records += [f"0 {zero}\t{rel}" for rel in removals]
+    data = b"".join(r.encode("utf-8", "surrogateescape") + b"\0" for r in records)
+    await git(project_id, "update-index", "-z", "--index-info", stdin=data)
+
+
 async def tree_for(
     project_id: str, changes: list[Change], *, whole_index: bool, work_tree: str | None
 ) -> str:
@@ -793,7 +829,11 @@ def commit_message(
     session_id: str | None,
     *,
     baseline: bool = False,
+    extra_trailers: list[tuple[str, str]] | None = None,
 ) -> str:
+    """The commit message. ``extra_trailers`` (research timing only, e.g.
+    ``Studio-Observed-Ms``) are appended last; None gives v1's bytes exactly.
+    _parse_log ignores trailers it does not know."""
     if baseline:
         subject = f"baseline ({len(changes)} files)"
     elif changes:
@@ -813,6 +853,8 @@ def commit_message(
     ]
     if baseline:
         lines.append("Studio-Baseline: 1")
+    for key, value in extra_trailers or ():
+        lines.append(f"{_clean(key)}: {_clean(value)}")
     return "\n".join(lines) + "\n"
 
 
