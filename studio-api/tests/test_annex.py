@@ -409,3 +409,26 @@ def test_summarize_reports_nodes_from_a_closed_request_apart():
     assert s["requests"]["active"] == 0 and s["requests"]["untracked"] == 1
     assert s["requests"]["total"] == 1 and s["requests"]["pending"] == 1
     assert s["untracked_nodes"] == 1
+
+
+def test_summarize_matches_a_request_id_condor_q_left_as_an_expression():
+    """`htcondor annex create` sets hpc_annex_request_id = GlobalJobId, and
+    condor_q -json prints it unevaluated. The node carries the evaluated id,
+    so it must match through GlobalJobId, or a live request's node reads as
+    coming from a closed one (seen on the hosted AP, 2026-12-07)."""
+    gid = "ap.pegasus-ai.org#18877.0#1796501885"
+    req = {
+        "hpc_annex_name": "alice",
+        "hpc_annex_request_id": "/Expr(GlobalJobID)/",
+        "GlobalJobId": gid,
+        "JobStatus": 1,
+    }
+    s = annex.summarize("alice", [req], [_slot(gid)], [])
+    assert s["established"] is True and s["nodes"] == 1
+    assert s["untracked_nodes"] == 0 and s["requests"]["untracked"] == 0
+    assert s["requests"]["total"] == 1
+
+
+def test_request_id_prefers_a_literal_value():
+    assert annex._request_id({"hpc_annex_request_id": "r1", "globaljobid": "g"}) == "r1"
+    assert annex._request_id({"hpc_annex_request_id": "/Expr(GlobalJobId)/"}) == "/Expr(GlobalJobId)/"

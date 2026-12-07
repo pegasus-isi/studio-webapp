@@ -168,9 +168,16 @@ function verdict(a: AnnexStatus): { tone: Tone | "error"; headline: string; deta
     return {
       tone: "ok",
       headline: `Your own nodes are up: ${a.nodes} node${a.nodes === 1 ? "" : "s"}, ${a.busy_cpus} of ${a.total_cpus} processors busy.`,
+      // Steps first, then the nodes' clock, as two sentences: joined, "the
+      // oldest of them retires" read as the steps retiring, and "0 of your 0
+      // queued steps" is what the card said between runs.
       detail:
-        `${j.running} of your ${j.total} queued step${j.total === 1 ? "" : "s"} ${j.running === 1 ? "is" : "are"} running` +
-        (left != null ? `; the oldest of them retires in ${formatDuration(left)}.` : ".") +
+        (j.total === 0
+          ? "None of your steps are queued."
+          : `${j.running} of your ${j.total} queued step${j.total === 1 ? "" : "s"} ${j.running === 1 ? "is" : "are"} running.`) +
+        (left != null
+          ? ` Your ${a.nodes === 1 ? "node retires" : "oldest node retires"} in ${formatDuration(left)}.`
+          : "") +
         ((a.untracked_nodes ?? 0) > 0
           ? ` ${a.untracked_nodes} node${a.untracked_nodes === 1 ? " comes" : "s come"} from a setup file whose request was closed, and may not run your steps; make a new setup file for the next nodes.`
           : ""),

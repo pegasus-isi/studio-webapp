@@ -132,6 +132,23 @@ def _num(value: Any) -> int:
         return 0
 
 
+def _request_id(ad: dict[str, Any]) -> str:
+    """A request job's id, as its nodes advertise it.
+
+    ``htcondor annex create`` writes ``hpc_annex_request_id = GlobalJobId``,
+    an expression, and ``condor_q -json`` prints expressions unevaluated, as
+    ``"/Expr(GlobalJobId)/"``. Its nodes carry the evaluated value
+    (``ap#123.0#1796501885``), so the raw attribute never matched one and
+    every node was reported as coming from a closed request, telling the
+    user to make a new setup file while that node ran their steps. The
+    query asks for GlobalJobId as well, and it stands in for the expression.
+    """
+    raw = ad.get("hpc_annex_request_id")
+    if isinstance(raw, str) and not raw.startswith("/Expr("):
+        return raw
+    return str(ad.get("globaljobid") or raw or "")
+
+
 def summarize(
     name: str,
     requests: list[dict[str, Any]],
@@ -145,7 +162,7 @@ def summarize(
     hold_reason: str | None = None
     for ad in requests:
         ad = _lower_keys(ad)
-        rid = str(ad.get("hpc_annex_request_id", ""))
+        rid = _request_id(ad)
         state = _state(ad.get("jobstatus"))
         if state in (3, 4):
             # Removed or completed: on its way out of the queue, and not a
@@ -534,7 +551,8 @@ async def _query(name: str, collector: str) -> dict[str, Any]:
         _run_json([
             "condor_q", "-json",
             "-constraint", f"hpc_annex_name == {quoted}",
-            "-attributes", "JobStatus,HoldReason,Iwd,hpc_annex_request_id,hpc_annex_name",
+            "-attributes",
+            "JobStatus,HoldReason,Iwd,hpc_annex_request_id,hpc_annex_name,GlobalJobId",
         ]),
         _run_json([
             "condor_status", "-json", "-pool", collector,
