@@ -28,6 +28,7 @@ from routers import (
     opencode,
     pegasus_bot,
     provisioning,
+    research,
     settings,
     terminal,
     tools,
@@ -331,7 +332,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # worker), so it cannot delay the API coming up; a failure here costs the
     # history, never the app. STUDIO_CHANGE_TRACKING=0 makes it a no-op.
     from services.change_tracking import tracker as change_tracker
+    from services.research import events as research_events
 
+    # Research event log: before the tracker, whose timing depends on
+    # events.active(). No-op (no file, no thread) unless
+    # STUDIO_RESEARCH_MODE=1; never raises.
+    research_events.start()
     try:
         await change_tracker.start(db)
     except Exception as e:  # noqa: BLE001
@@ -343,6 +349,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         await change_tracker.stop()
     except Exception as e:  # noqa: BLE001
         log.warning("change_tracking_stop_failed", error=str(e))
+    # After the tracker: its last commits emit File.* events. Joins a thread
+    # (bounded), so off the loop.
+    try:
+        await asyncio.to_thread(research_events.stop)
+    except Exception as e:  # noqa: BLE001
+        log.warning("research_events_stop_failed", error=str(e))
     # Cleanup terminal sessions and running tool processes
     await notification_engine.stop()
     prune_task.cancel()
@@ -416,6 +428,16 @@ app.include_router(provisioning.router)
 app.include_router(pegasus_bot.router)
 app.include_router(marketplace.router)
 app.include_router(history.router)
+app.include_router(research.router)
+
+# The export endpoint lives in its own module (built separately); until it is
+# merged, the app runs without it.
+try:
+    from routers import research_export  # noqa: E402
+except ImportError:
+    research_export = None  # type: ignore[assignment]
+if research_export is not None:
+    app.include_router(research_export.router)
 
 
 @app.get("/api/whoami")
