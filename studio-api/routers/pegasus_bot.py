@@ -21,6 +21,8 @@ import httpx
 import structlog
 from fastapi import APIRouter, Request, Response
 
+from services.research import sources as _research
+
 log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/pegasus-bot", tags=["pegasus-bot"])
@@ -47,6 +49,10 @@ async def proxy(path: str, request: Request) -> Response:
     url = f"{_upstream()}/{path}"
     body = await request.body()
     content_type = request.headers.get("content-type", "application/json")
+    # Research record (no-op unless research is on). Built from an allow-list
+    # of the body's keys: `user`, `notebook_context` and `outputs` never leave
+    # this function. The forwarded body is the untouched original.
+    research = _research.bot_request(top, body)
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
             upstream = await client.post(
@@ -54,11 +60,13 @@ async def proxy(path: str, request: Request) -> Response:
             )
     except httpx.HTTPError as e:
         log.warning("pegasus_bot_proxy_failed", url=url, error=str(e))
+        _research.bot_response(research, 502, None)
         return Response(
             status_code=502,
             content='{"detail": "PegasusAI Bot server unreachable"}',
             media_type="application/json",
         )
+    _research.bot_response(research, upstream.status_code, upstream.content)
     if top == "search" and 200 <= upstream.status_code < 300:
         # The bot's answer becomes a notebook cell; the change tracker credits
         # the next notebook save to the bot (inferred, not proven: Studio never
