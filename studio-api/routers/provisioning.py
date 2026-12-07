@@ -2,14 +2,17 @@
 
 Shows what the pool has, what the queue wants, and any pressure findings. On
 the hosted deployment it also drives the user's own annex (Bring Your Own
-Compute): download its setup bundle, close the request, shut it down.
+Compute): download its setup bundle (or its VM version, #704), close the
+request, shut it down.
 """
 
 from __future__ import annotations
 
+import tarfile
+
 import structlog
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from services import annex, condor_pool, site_config
 
@@ -88,6 +91,31 @@ async def download_annex_bundle() -> StreamingResponse:
             "Content-Disposition": f'attachment; filename="{bundle["filename"]}"',
             "Content-Length": str(bundle["size"]),
         },
+    )
+
+
+@router.get("/annex/vm-bundle")
+async def download_annex_vm_bundle() -> Response:
+    """The current bundle with ``vm-join.sh`` added, for a VM the user
+    created themselves (Jetstream2, FABRIC, Chameleon, ...; #704). Made
+    from the current bundle on each request, so it carries the same token
+    and request; an attachment for the same reason as the bundle itself."""
+    _hosted_only()
+    bundle = annex.current_bundle()
+    if not bundle:
+        raise HTTPException(status_code=404, detail="No annex bundle yet")
+    try:
+        filename, data = annex.vm_bundle(bundle)
+    except FileNotFoundError:
+        # A create landed between the lookup and the read.
+        raise HTTPException(status_code=404, detail="No annex bundle yet") from None
+    except (OSError, tarfile.TarError, ValueError) as e:
+        log.warning("annex_vm_bundle_failed", error=str(e))
+        raise HTTPException(status_code=502, detail=f"Could not build the VM setup file: {e}") from None
+    return Response(
+        content=data,
+        media_type="application/x-tar",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
 

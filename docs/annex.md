@@ -8,7 +8,8 @@
 > `studio-api/services/run_placement.py`). Keep the three in step.
 > First drafted by Mats Rynge on 2026-10-15 for the command-line flow; rewritten
 > 2026-11-02 for the page as it now stands (#532, #534, #544, #558, #566,
-> #570, #576, #578, #582, #584, #612, #627). Under Open OnDemand there is no
+> #570, #576, #578, #582, #584, #612, #627), and extended for VMs on
+> 2026-12-07 (#704, `vm-join-panel.tsx`). Under Open OnDemand there is no
 > annex: the cluster is the install, and the same Resources section is
 > called "Where workflows run".
 
@@ -131,6 +132,64 @@ five-step checklist that ticks itself off as Studio sees each step happen.
 5. **Wait for the nodes to join.** The page refreshes on its own. Once the
    cluster's scheduler starts the job, the nodes appear in the status above
    and your waiting steps start on them.
+
+## Joining a VM (Resources → Bring Your Own Compute → Cloud & testbeds)
+
+A VM you created yourself on Jetstream2, Chameleon, FABRIC or a commercial
+cloud can join the same annex (#704). It is not a second mechanism: the setup
+file `htcondor annex create` makes is written for a Slurm job, but its
+`hpc.slurm` starts the node directly when there is no Slurm, so a VM can run
+it. The node connects out to the access point on port 9618 (through its
+connection broker), so the VM needs outbound internet access and no open
+ports. Studio does not create the VM; that is a later step.
+
+The tab is a three-step checklist:
+
+1. **Create a VM** with systemd. Give it room: workflow steps ask for 5 GB
+   of disk each and often 2 to 4 GB of memory, and an annex node takes a
+   step straight from the access point only if the step fits, so a step that
+   does not fit waits with no message. Jetstream2's featured Ubuntu image
+   leaves under 5 GB free on a 20 GB root disk; choose a bigger root disk or
+   flavor. On FABRIC, use a site with IPv4 or add FABNetv4Ext: the access
+   point has no IPv6 address.
+2. **Download the VM setup file**, `annex-<you>-vm.tar`: the current setup
+   file (`GET /api/provisioning/annex/vm-bundle`, built on each download by
+   `services/annex.py` `vm_bundle()`) with `vm-join.sh`
+   (`studio-api/services/annex_vm_join.sh`) added. Creating a setup file
+   still needs a run in the queue.
+3. **Copy it to the VM and run one command**:
+   `tar xf annex-<you>-vm.tar && sudo ./annex-<you>/vm-join.sh`.
+
+`vm-join.sh` installs the files under `/var/lib/studio-annex`, downloads
+HTCondor, and runs the node as the `studio-annex` systemd service under an
+unprivileged `studio-annex` user. It also fixes three things a VM needs that
+a batch job does not, each found on a real Jetstream2 VM:
+
+- **Idle exit.** The setup file's node leaves after 5 idle minutes. On Slurm
+  that gives the allocation back; on a VM HTCondor exits and the VM keeps
+  billing, no longer joined. `vm-join.sh` sets `STARTD_NOCLAIM_SHUTDOWN = 0`
+  in `~/.condor/annex_pilot_config`, which the node reads last. The service
+  restarts after a crash (`Restart=on-failure`) but not after a clean exit.
+- **HTCondor's Ubuntu and Debian builds.** In the 25.15 tarballs the helper
+  daemons in `usr/libexec/condor/` look for libraries in `usr/libexec/lib`,
+  which does not exist, so `condor_shared_port` exits with status 127 and the
+  node never joins. `vm-join.sh` adds a `usr/libexec/lib -> ../lib` link
+  inside the downloaded tarball. The EL builds (Rocky, AlmaLinux) do not
+  need it.
+- **Disk and memory.** It warns when the VM has under 5 GB free (no step
+  fits) or under 4 GB of memory, and notes when under 10 GB means one step
+  at a time. A node measures its disk when it starts, so after freeing
+  space run `sudo systemctl restart studio-annex`.
+
+It also lets Apptainer use unprivileged user namespaces (Ubuntu 24.04
+restricts them) and installs `which` on minimal EL images. Running it again
+reinstalls cleanly.
+
+Tested: Ubuntu 24.04 on Jetstream2 (the quickstart ran with its steps on the
+VM) and AlmaLinux 9 in a container. The VM's node shows on the same status
+card as cluster nodes. To finish, delete or shelve the VM, which also stops
+it using your allocation, or run `sudo systemctl disable --now studio-annex`
+on it.
 
 ## When you are done
 

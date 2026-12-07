@@ -308,8 +308,8 @@ type SectionId = (typeof SECTIONS)[number];
  * is what the old "Details" disclosure got wrong.
  *
  * On the hosted deployment "Extra computing" is the sources a user can add
- * (source-tabs.tsx: their own cluster as an annex, or cloud and testbeds
- * later), and the OSPool section holds the
+ * (source-tabs.tsx: their own cluster as an annex, or a VM of theirs on a
+ * cloud or testbed joining the same annex, #704), and the OSPool section holds the
  * project name. Under Open OnDemand the cluster is the install, so that
  * section is "Where workflows run" and takes the allocation. Until the
  * status arrives the deployment is unknown, so only Overview is listed:
