@@ -199,6 +199,12 @@ RUN python3 -m pip uninstall -y \
 
 # ---- Jupyter server configuration ----
 COPY docker/jupyter/jupyter_server_config.py /etc/jupyter/jupyter_server_config.py
+# Loaded by the config above only when STUDIO_RESEARCH_MODE=1 (notebook cell
+# executions for the research event log). The check makes a jupyter_server
+# upgrade that renames the hooked methods fail the build instead of silently
+# recording nothing.
+COPY docker/jupyter/studio_jupyter_research.py /etc/jupyter/studio_jupyter_research.py
+RUN python3 -c "from jupyter_server.services.kernels.connection.channels import ZMQChannelsWebsocketConnection as Z; assert Z.handle_incoming_message and Z.handle_outgoing_message"
 
 # ---- JupyterLab theme: match Studio ----
 # The overrides are light-theme variables (sky accent, slate text, Studio
