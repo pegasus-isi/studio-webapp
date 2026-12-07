@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
+import inspect
 import ipaddress
 import json
 import os
@@ -483,6 +484,43 @@ async def get_diff(
     return {"diff": text, "truncated": truncated}
 
 
+@router.get("/{project_id}/provenance")
+async def get_provenance(
+    project_id: str,
+    rev: str = Query(...),
+    path: str = Query(...),
+    text: bool = Query(False),
+) -> dict[str, Any]:
+    """Who wrote each line of `path` as of `rev` (git blame + Studio trailers).
+
+    Same validation as the other reads (hex rev resolved in this repo, path
+    through `_resolve_path`); provenance.py repeats its own textual checks
+    because the CLI calls it without this router in front.
+    """
+    _require_enabled()
+    _require_repo(project_id)
+    rel, _ = _resolve_path(project_id, path)
+    sha = await _resolve(project_id, rev)
+
+    from services.research import provenance
+
+    async def blame() -> list[Any]:
+        try:
+            return await provenance.line_provenance(project_id, sha, rel, with_text=text)
+        except provenance.ProvenanceError:
+            raise HTTPException(status_code=400, detail="Invalid request")
+        except provenance.ProvenanceNotFound:
+            raise HTTPException(status_code=404, detail="File not present at that revision")
+
+    lines = await _store_call("blame", project_id, blame())
+    return {
+        "rev": sha,
+        "path": rel,
+        "lines": [ln.as_dict() for ln in lines],
+        "summary": provenance.summarize(lines),
+    }
+
+
 # --- writes ------------------------------------------------------------------
 
 
@@ -543,6 +581,59 @@ async def _blob_mode(project_id: str, sha: str, rel: str) -> str | None:
     return None
 
 
+def _window_accepts(window: Any, name: str) -> bool:
+    """True if ``window`` declares keyword ``name`` explicitly.
+
+    A ``**kw`` catch-all does not count: the v1 tests' fake ledger takes
+    anything and asserts the exact keywords it was given.
+    """
+    try:
+        params = inspect.signature(window).parameters
+    except (TypeError, ValueError):
+        return False
+    return name in params
+
+
+def _restore_window(target: str, sha: str) -> Any:
+    """The user/explicit window around a restore's write.
+
+    The v2 ledger takes ``operation``/``detail`` (so the File.Edit event is
+    marked X-Restore with its source commit); v1's does not, and an older or
+    fake ledger must still get a window — hence the signature check and the
+    TypeError fallback.
+    """
+    window = ledger_mod.ledger.window
+    if _window_accepts(window, "operation") and _window_accepts(window, "detail"):
+        try:
+            return window(
+                [target], actor="user", actor_source="explicit",
+                operation="restore", detail=sha,
+            )
+        except TypeError:
+            pass
+    return window([target], actor="user", actor_source="explicit")
+
+
+def _emit_restore(project_id: str, rel: str, sha: str, size: int) -> None:
+    """Record X-History.Restore in the research log. Never raises, never blocks:
+    research may be off or its modules absent, and the restore already happened."""
+    try:
+        from services.research import events as research_events
+
+        research_events.emit(
+            "X-History.Restore",
+            source="files",
+            initiator="UserDirectAction",
+            actor="user",
+            actor_source="explicit",
+            project_id=project_id,
+            path=rel,
+            payload={"source_commit": sha, "bytes": size},
+        )
+    except Exception as exc:  # noqa: BLE001 — research logging is best-effort
+        log.debug("history_restore_emit_skipped", error=type(exc).__name__)
+
+
 @router.post("/{project_id}/restore")
 async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     """Put a file back the way it was at `rev`.
@@ -582,11 +673,7 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
 
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(
-                ledger_mod.ledger.window(
-                    [target], actor="user", actor_source="explicit"
-                )
-            )
+            stack.enter_context(_restore_window(target, sha))
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
         try:
@@ -607,6 +694,7 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     log.info(
         "history_restored", project_id=project_id, path=rel, rev=sha, bytes=len(content)
     )
+    _emit_restore(project_id, rel, sha, len(content))
     return {"restored": rel, "rev": sha, "bytes": len(content)}
 
 
