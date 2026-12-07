@@ -7,7 +7,7 @@ import contextlib
 
 
 async def communicate_or_kill(
-    proc: asyncio.subprocess.Process, timeout: float
+    proc: asyncio.subprocess.Process, timeout: float, input: bytes | None = None
 ) -> tuple[bytes, bytes]:
     """``proc.communicate()`` with a timeout that actually stops the child.
 
@@ -17,9 +17,16 @@ async def communicate_or_kill(
     generator introspection leaked a python3). Kill the child before
     re-raising, so a caller's ``except TimeoutError`` means "the work was
     stopped" — never "the work is now unsupervised".
+
+    ``input`` is written to the child's stdin (which must then be a pipe);
+    the timeout covers writing it too, so a child that stops reading can't
+    wedge the caller on a full pipe.
     """
     try:
-        return await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        # No-arg call when there is no input: process stand-ins (tests,
+        # wrappers) implement communicate() without the parameter.
+        pending = proc.communicate(input) if input is not None else proc.communicate()
+        return await asyncio.wait_for(pending, timeout=timeout)
     except asyncio.TimeoutError:
         # ProcessLookupError: the child exited in the gap between the
         # cancellation and the kill — nothing left to stop.

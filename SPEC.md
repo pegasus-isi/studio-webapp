@@ -362,6 +362,7 @@ Tables:
 | `notifications` | Notification feed rows |
 | `notification_log` | Durable dedup-key ledger (survives clear, so fire-once guards hold) |
 | `app_settings` | Key/value app settings (e.g. container registry, chat engine) |
+| `file_changes` | Index of tracked project file changes (see [Change tracking](#change-tracking)); rebuildable from the shadow repos |
 
 The DB is a single-user store protected by upstream authentication. Stored
 secrets (LLM API keys, the registry password) are additionally encrypted at
@@ -425,6 +426,171 @@ Common endpoints:
 | `GET` | `/api/jupyter/status` | JupyterLab status |
 | `WS` | `/ws/terminal` | Bash PTY |
 | `WS` | `/ws/terminal/{tool_id}` | AI tool PTY |
+| `GET` | `/api/history` | Change tracking status + projects with history |
+| `GET` | `/api/history/{project_id}/changes` | Per-file change rows (filter `path`, `actor`, `session_id`, `limit`) |
+| `GET` | `/api/history/{project_id}/commits` | Shadow-repo commits with actor trailers (filter `path`, `limit`) |
+| `GET` | `/api/history/{project_id}/file` | A file's bytes at `rev` |
+| `GET` | `/api/history/{project_id}/diff` | Diff introduced by `rev` (or `base..rev`), optionally one `path`; `{diff, truncated}` |
+| `POST` | `/api/history/{project_id}/restore` | Write a file's content at `rev` back to disk (recorded as a new change) |
+| `DELETE` | `/api/history/{project_id}?confirm={project_id}` | **Destructive**: purge a project's history |
+| `POST` | `/api/history/claim` | Internal, loopback-only: JupyterLab's save hook announces a user save |
+
+## Change tracking
+
+Every create, modify, rename and delete of a file inside a project
+(`$HOME/workflows/<project_id>/`) is recorded automatically, whoever made it:
+the user through the file API or JupyterLab, the built-in chat's tools, an AI
+CLI in a terminal, or a plain shell. Nobody commits or pushes anything. Code:
+`studio-api/services/change_tracking/`, API: `routers/history.py`.
+
+### Architecture
+
+```
+watchdog (inotify) over workflows_dir()        claim ledger (in-process)
+   │  events = hints, per project                ▲  files.py, workflows.py, marketplace.py,
+   ▼                                             │  chat.py _run_tool_gated, opencode.py,
+debounce per project ── seal ─► attribution ◄────┘  pegasus_bot.py, POST /api/history/claim
+ (1.5 s quiet / 10 s max)        per path            (JupyterLab post_save_hook)
+                                   │
+                                   ▼
+                     single async commit worker
+            git ls-files → filter → update-index → one commit per actor
+                                   │
+              ┌────────────────────┴──────────────────────┐
+              ▼                                            ▼
+ ~/.studio/history/<project_id>.git          studio.db  file_changes (index)
+ (shadow repo, work tree = project dir)
+```
+
+- **Capture.** A recursive `watchdog` observer (inotify on Linux) watches
+  `workspace.workflows_dir()`; the first path component is the project id.
+  Events are only hints: when a project's batch seals (1.5 s without events, or
+  10 s after its first), the worker asks git what actually changed, so a save
+  done as temp-file-then-rename is a plain modification and a missed event is
+  still caught. The tracker reconciles every project once at startup, on
+  watcher overflow, and every 10 minutes as a safety net. If inotify cannot be
+  used (watch/instance limits, a dead observer thread) it falls back to
+  polling: a reconcile every `STUDIO_CHANGE_TRACKING_POLL_S` (30 s).
+- **Storage.** One shadow git repo per project at
+  `~/.studio/history/<project_id>.git` (dir mode 0700), with the project folder
+  as its work tree. It is a separate `GIT_DIR`, so the project's own `.git/` is
+  never read or written, and nested repos are skipped rather than turned into
+  gitlinks. Git runs as subprocesses with timeouts, with inherited `GIT_*`
+  variables stripped, global/system config ignored, hooks disabled and literal
+  pathspecs; `info/attributes` disables every content filter, so files are
+  stored byte-exact whatever the project's `.gitattributes` says. Commits
+  are made with plumbing (`write-tree`/`commit-tree`) and
+  carry trailers:
+
+  ```
+  Studio-Project: <project_id>
+  Studio-Actor: user | ai:pegasus-chat | ai:pegasus-bot | ai:opencode | ai:<tool> | unknown
+  Studio-Actor-Source: explicit | hook | inferred | none
+  Studio-Session: <session id, e.g. the chat request_id, or ->
+  ```
+
+  Git is the source of truth. The `file_changes` table is an index; at startup
+  it is rebuilt from the trailers for any repo the table is behind on. A
+  project that already existed when tracking first saw it gets a baseline
+  commit (`Studio-Baseline: 1`), which is not indexed as a flood of "create"s.
+- **Renames of a project** (`POST /api/workflows/projects/{id}/rename`) move
+  its shadow repo and re-key its rows, so history follows the project.
+  Deleting a project records the deletions; the history stays until purged.
+
+### Data recorded
+
+`file_changes` (one row per path per commit): `project_id`, `commit_sha`,
+`ts` (UTC, the time the change was observed), `change_type`
+(`create|modify|rename|delete`), `path` (project-relative), `old_path`
+(renames), `actor`, `actor_source`, `session_id`, `bytes` (size after the
+change; NULL for deletes). Indexed by project+time, project+path,
+project+actor and session.
+
+### Attribution levels
+
+Writers announce the paths they are about to write in an in-memory claim
+ledger (no I/O on the request path); when a batch seals, each changed path is
+matched to a claim by the time its event was observed. One batch with several
+actors becomes one commit per actor. Precedence:
+
+| Level (`actor_source`) | Source | Actor |
+|---|---|---|
+| `explicit` | file API (write, upload, delete, mkdir), project rename/delete/generate, Marketplace add, history restore | `user` |
+| `explicit` | built-in chat: `_run_tool_gated` claims the paths of `write_file`/`edit_file`/`edit_blocks`/`create_directory`; `run_command` claims every project while it runs. `session_id` = the turn's `request_id`, the same id the Bot Server stores in Mongo `research_db.chat` when `PEGASUS_BOT_CHAT_ROUTE=1` | `ai:pegasus-chat` |
+| `inferred` | a notebook (`.ipynb`) saved within 120 s of a successful PegasusAI Bot `/search` relay (beats a JupyterLab hook claim) | `ai:pegasus-bot` |
+| `hook` | JupyterLab `post_save_hook` → `POST /api/history/claim` | `user` |
+| `inferred` | OpenCode engine activity (a `session/…` POST through the proxy) within 120 s | `ai:opencode` |
+| `inferred` | a live AI CLI terminal (`tool:<id>`) | `ai:<id>` |
+| `inferred` | a live bash terminal | `user` |
+| `none` | nothing matched | `unknown` |
+
+The claim endpoint accepts only a loopback caller that carries none of the
+forwarding headers nginx adds and presents `X-Studio-Claim`: an HMAC of
+`STUDIO_INTERNAL_SECRET`, or, when the session gate is off, the token in
+`~/.studio/history/.claim-token`. The internal secret alone is not proof,
+because nginx stamps it onto every proxied request. A claim can only say
+`user`/`hook`.
+
+### What is not recorded
+
+Version-control internals, caches and environments (`.git`, `__pycache__`,
+`.ipynb_checkpoints`, `node_modules`, `.venv`…), Pegasus run artifacts
+(top-level `submit/`, `.studio/`, `output/`, `wf-scratch/`, `wf-output/`,
+`braindump.yml`, `*.stampede.db`), `*.sif` images, secret and env files
+(`.env*`, keys, `.netrc`, credentials…), editor temp files, files over
+`STUDIO_CHANGE_TRACKING_MAX_BYTES` (10 MiB), and anything the project's own
+`.gitignore` excludes (honoured on purpose, to keep build output out). Empty
+directories are not recordable (git tracks files). The full list lives in
+`services/change_tracking/config.py`.
+
+### Limits
+
+- **Writes from other machines.** On a shared home (NFS/Lustre under Open
+  OnDemand) inotify sees only writes made on this host. Changes made elsewhere
+  are picked up by the next reconcile (startup, 10-minute safety net, or
+  polling mode) as `unknown`/`none`, merged into one commit.
+- **Inferred labels are guesses.** They come from timing: a bash terminal that
+  is open while a background job writes makes the job's writes `user/inferred`;
+  a notebook saved by hand within 120 s of a bot search is `ai:pegasus-bot`.
+  Only `explicit` (and, for JupyterLab saves, `hook`) say who actually wrote.
+- **`run_command` claims every project while it runs**, so a concurrent edit
+  from a source with no claim of its own (a plain shell, an out-of-band write)
+  during that time is attributed to the chat.
+- **An AI shell can forge a `user/hook` claim.** `run_command` and AI
+  terminals run as the user, inherit `STUDIO_INTERNAL_SECRET` and can read the
+  claim token file. The ledger is a record of announced intent, not an
+  authentication boundary.
+- **inotify watches every subdirectory**, including ignored ones (large
+  `submit/` trees). On a host with a low `fs.inotify.max_user_watches` the
+  tracker drops to polling mode instead of failing.
+- **OpenCode attribution is timing only.** Studio may not parse OpenCode
+  payloads, and the web client's `prompt_async` returns at once, so the proxy
+  sees only when a session request was made. An OpenCode edit more than 120 s
+  into a long turn can fall through to a terminal rule (`user/inferred` when a
+  bash terminal is open), and a user edit within 120 s of any session request
+  can be labelled `ai:opencode`. Explicit claims from an OpenCode plugin would
+  fix this; not built yet.
+- **A change that lands while its project is being committed** (between
+  sealing the batch and staging) is committed with that batch's attribution.
+  The window is a few hundred milliseconds.
+- **A project folder replaced by a symlink** (a common quota workaround) is
+  skipped with a `change_tracking_project_symlinked` warning instead of being
+  recorded as deleted; it is not tracked while it is a symlink.
+- History keeps whatever was written. A secret pasted into a tracked file
+  stays in the shadow repo after the file is fixed; purge with
+  `DELETE /api/history/{project_id}?confirm={project_id}`.
+
+### Off switch
+
+`STUDIO_CHANGE_TRACKING=0` disables it entirely: no watcher, no git, claims
+become no-ops, `GET /api/history` reports `enabled: false` and the other history
+endpoints return 503. Tunables: `STUDIO_CHANGE_TRACKING_QUIET_S` (1.5),
+`_MAX_WAIT_S` (10), `_MAX_BYTES` (10 MiB per file), `_MAX_PROJECT_BYTES`
+(1 GiB staged per project per pass; the rest is logged and picked up by later
+passes), `_MAX_DIFF_BYTES` (2 MiB; `/diff` returns `{diff, truncated}`),
+`_GIT_TIMEOUT_S` (30), `_POLL_S` (30), `_CLAIM_GRACE_S` (5), `_BOT_WINDOW_S`
+(120). Tracker failures are logged
+(`change_tracking_*`, `change_claim_failed`) and never reach a request.
 
 ## Deployment
 

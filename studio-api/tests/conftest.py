@@ -35,6 +35,22 @@ def _no_schedd_nudge(request, monkeypatch):
     monkeypatch.setattr(sd, "nudge", lambda *a, **k: None)
 
 
+@pytest.fixture(autouse=True)
+def _change_tracking_off(request, monkeypatch):
+    """Keep the file-change tracker out of every test that is not about it.
+
+    With tracking on, each `client` lifespan would start a filesystem watcher
+    and spawn git subprocesses against the test's tmp workspace — slow, and a
+    background committer racing tests that assert on exact directory
+    contents. The change-tracking suites opt back in by module name.
+    """
+    module = getattr(request.node, "module", None)
+    name = module.__name__.rsplit(".", 1)[-1] if module is not None else ""
+    if name.startswith("test_change_tracking"):
+        return
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING", "0")
+
+
 @pytest.fixture
 def tmp_db(tmp_path):
     """Create a temporary SQLite database path."""

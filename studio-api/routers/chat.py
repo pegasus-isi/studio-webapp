@@ -12,6 +12,7 @@ import os
 import re
 import uuid
 from collections import deque
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from typing import Any, AsyncGenerator
 
@@ -1197,7 +1198,8 @@ async def _run_tool_gated(
         "arguments": _public_args(arguments),
     }}
     public_args = _public_args(arguments)
-    raw = await _execute_tool(name, public_args, scope)
+    with _change_claim(name, public_args, request_id):
+        raw = await _execute_tool(name, public_args, scope)
     outcome = raw if isinstance(raw, ToolOutcome) else ToolOutcome(text=raw)
     hint = _workflow_lookup_hint(name, public_args, outcome.text)
     if hint:
@@ -1207,6 +1209,58 @@ async def _run_tool_gated(
         "result": _clip_ui_result(outcome.text),
     }}
     yield {"_final_result": outcome}
+
+
+# Tools whose writes the change tracker should attribute to the assistant.
+# Not a feature of the loop (CLAUDE.md: none are added to it): a record of who
+# wrote, so the file history doesn't call the assistant's edits "unknown".
+_CHANGE_PATH_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "edit_blocks"})
+
+
+def _change_claim(
+    name: str, arguments: dict[str, Any], request_id: str
+) -> AbstractContextManager[None]:
+    """A change-tracking claim around one tool execution. Never raises.
+
+    Path tools claim the paths they will write, resolved the way
+    ``_safe_path`` resolves them; ``run_command`` can touch any project, so it
+    opens an all-projects window for as long as the command runs. Everything
+    else is read-only: no claim.
+    """
+    try:
+        if name == "run_command":
+            from services.change_tracking.ledger import window_safely
+
+            return window_safely(
+                None,
+                actor="ai:pegasus-chat",
+                actor_source="explicit",
+                session_id=request_id,
+                all_projects=True,
+            )
+        if name not in _CHANGE_PATH_TOOLS:
+            return nullcontext()
+        paths: list[str] = []
+        for p in _tool_paths(name, arguments):
+            p = p.strip()
+            if not p:
+                continue
+            if not os.path.isabs(p):
+                p = os.path.join(WORKSPACE_ROOT, p)
+            paths.append(os.path.realpath(os.path.expanduser(p)))
+        if not paths:
+            return nullcontext()
+        from services.change_tracking.ledger import window_safely
+
+        return window_safely(
+            paths,
+            actor="ai:pegasus-chat",
+            actor_source="explicit",
+            session_id=request_id,
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_claim_failed", tool=name, error=str(e))
+        return nullcontext()
 
 
 def _public_args(arguments: dict[str, Any]) -> dict[str, Any]:

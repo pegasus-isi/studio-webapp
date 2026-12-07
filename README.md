@@ -237,6 +237,27 @@ to bypass the proxy if the server is directly browser-reachable.
 | `STUDIO_EXEC_SITE` | _(unset)_ | Execution site the Run form preselects and always offers (e.g. `compute` on a Slurm cluster). Unset: the project's `sites.yml` / hosted catalog decide, else `condorpool`. See [Where it runs](#where-it-runs) |
 | `STUDIO_SITE_STYLE` / `STUDIO_SITE_QUEUE` / `STUDIO_SITE_PROJECT` | _(unset)_ | **Legacy.** Prefill `--site-style`, `--queue` and `--project` for generators that still have them (the retired portable-sites template). Template generators take scheduler details from the site catalog instead: use `STUDIO_SITE_CATALOG` or Resources |
 | `STUDIO_ENABLE_PEGASUS_BOT` | `1` | Inject the PegasusAI Bot config (server + env user) into JupyterLab (`0` leaves the bundled extension inert / manual) |
+| `STUDIO_CHANGE_TRACKING` | `1` | Record every project file change with its author in `~/.studio/history` (`0` turns it off). See [Change tracking](#change-tracking) |
+
+### Change tracking
+
+Every change to a file inside a project (`~/workflows/<project>/`) is recorded
+automatically, with who made it: the user (file browser, JupyterLab), the
+built-in chat, an AI tool in a terminal, or an unknown writer. Nothing needs to
+be committed. History lives in a shadow git repo per project at
+`~/.studio/history/<project>.git`; the project's own `.git` is never touched.
+Secrets, env files, `*.sif` images, Pegasus run dirs and files over 10 MiB are
+not recorded.
+
+```sh
+curl -s localhost:8888/api/history/<project>/changes?limit=20   # who changed what, when
+curl -s "localhost:8888/api/history/<project>/file?path=wf.py&rev=<sha>"
+curl -s -X POST localhost:8888/api/history/<project>/restore \
+     -H 'Content-Type: application/json' -d '{"path":"wf.py","rev":"<sha>"}'
+```
+
+Set `STUDIO_CHANGE_TRACKING=0` to turn it off. Design, attribution levels and
+limits: [SPEC.md § Change tracking](SPEC.md#change-tracking).
 
 ### Workflow discovery
 

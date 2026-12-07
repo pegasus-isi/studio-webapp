@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 import structlog
 from fastapi import APIRouter, HTTPException
+from services.change_tracking.ledger import window_safely
 from workspace import workflows_dir, workspace_root
 
 log = structlog.get_logger()
@@ -322,17 +323,21 @@ async def add_workflow(workflow_id: str) -> dict[str, Any]:
         )
 
     os.makedirs(WORKFLOWS_DIR, exist_ok=True)
-    proc = await asyncio.create_subprocess_exec(
-        "git", "clone", "--depth", "1", "--", repo_url, project_dir,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env={**os.environ, "GIT_ALLOW_PROTOCOL": "http:https"},
-    )
-    try:
-        _out, err = await asyncio.wait_for(proc.communicate(), timeout=_CLONE_TIMEOUT)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise HTTPException(status_code=504, detail="git clone timed out")
+    # A window for the whole clone: it can run for minutes, and the change
+    # tracker holds the project's batch while a window is open so the added
+    # workflow lands as one commit attributed to the user.
+    with window_safely([project_dir], actor="user", actor_source="explicit"):
+        proc = await asyncio.create_subprocess_exec(
+            "git", "clone", "--depth", "1", "--", repo_url, project_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "GIT_ALLOW_PROTOCOL": "http:https"},
+        )
+        try:
+            _out, err = await asyncio.wait_for(proc.communicate(), timeout=_CLONE_TIMEOUT)
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise HTTPException(status_code=504, detail="git clone timed out")
     if proc.returncode != 0:
         detail = err.decode("utf-8", errors="replace").strip()[-400:]
         raise HTTPException(status_code=502, detail=f"git clone failed: {detail}")

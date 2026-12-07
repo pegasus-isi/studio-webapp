@@ -107,3 +107,118 @@ if _os.environ.get("STUDIO_ENABLE_PEGASUS_BOT", "1").lower() not in (
         "pegasusBotServerUrl": _bot_client_url,
         "pegasusBotUserId": _bot_user,
     }
+
+# --- Change tracking: attribute notebook/file saves to the user ---
+# Studio keeps a per-project history of every file change (studio-api
+# services/change_tracking). A save in JupyterLab is the user's, but the
+# watcher that records it cannot tell a Jupyter save from an AI tool's write,
+# so after each save this hook tells studio-api "that path was the user's"
+# (POST /api/history/claim). Strictly best-effort: a daemon thread, a 1 s
+# timeout, every error swallowed — a slow or absent studio-api must never make
+# a save hang or fail. Nothing from studio-api is imported: this runs in the
+# Jupyter server's interpreter. STUDIO_CHANGE_TRACKING=0 turns it off.
+import hashlib as _ct_hashlib
+import hmac as _ct_hmac
+import json as _ct_json
+import logging as _ct_logging
+import threading as _ct_threading
+import urllib.request as _ct_urlrequest
+
+_ct_log = _ct_logging.getLogger("studio.change_tracking")
+_CT_WILDCARD_ADDRS = ("", "0.0.0.0", "::", "[::]", "*")
+
+
+def _studio_claim_token():
+    # Same derivation as studio-api's change_tracking.config.claim_token():
+    # with the internal secret set it is derived from it; otherwise studio-api
+    # writes a random token file, read fresh on every call because studio-api
+    # may (re)create it after Jupyter started.
+    secret = _os.environ.get("STUDIO_INTERNAL_SECRET", "")
+    if secret:
+        return _ct_hmac.new(
+            secret.encode(), b"studio-change-claim", _ct_hashlib.sha256
+        ).hexdigest()
+    home = _os.environ.get("HOME") or "/tmp"
+    try:
+        with open(_os.path.join(home, ".studio", "history", ".claim-token")) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _studio_claim_url():
+    # The API binds STUDIO_BIND_ADDR. A wildcard bind is reachable on
+    # loopback, and loopback is what the claim endpoint requires.
+    host = (_os.environ.get("STUDIO_BIND_ADDR") or "").strip()
+    if host in _CT_WILDCARD_ADDRS:
+        host = "127.0.0.1"
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = (_os.environ.get("STUDIO_API_PORT") or "").strip() or "8080"
+    return f"http://{host}:{port}/api/history/claim"
+
+
+def _studio_send_claim(os_path):
+    try:
+        token = _studio_claim_token()
+        if not token:
+            return  # studio-api has not made a token yet: nothing can verify us
+        headers = {"Content-Type": "application/json", "X-Studio-Claim": token}
+        secret = _os.environ.get("STUDIO_INTERNAL_SECRET", "")
+        if secret:
+            headers["X-Studio-Internal"] = secret
+        body = _ct_json.dumps(
+            {"paths": [os_path], "actor": "user", "actor_source": "hook"}
+        ).encode()
+        req = _ct_urlrequest.Request(
+            _studio_claim_url(), data=body, headers=headers, method="POST"
+        )
+        with _ct_urlrequest.urlopen(req, timeout=1) as resp:
+            resp.read()
+    except Exception as e:  # noqa: BLE001 - never affects the save
+        _ct_log.debug("studio change claim failed: %s", e)
+
+
+def _studio_resolve_hook(hook):
+    # post_save_hook may be configured as an import string ("pkg.mod.func").
+    if isinstance(hook, str):
+        import importlib
+
+        mod, _, attr = hook.rpartition(".")
+        return getattr(importlib.import_module(mod), attr)
+    return hook
+
+
+# A hook configured before this point (an earlier config file) keeps running:
+# ours chains it rather than replacing it. Membership, not attribute access —
+# reading an unset key on a traitlets Config creates a lazy placeholder value.
+_studio_prev_post_save_hook = None
+try:
+    if "post_save_hook" in c.FileContentsManager:
+        _studio_prev_post_save_hook = c.FileContentsManager["post_save_hook"]
+except Exception:
+    _studio_prev_post_save_hook = None
+
+
+def _studio_post_save(model=None, os_path=None, contents_manager=None, **kwargs):
+    prev = _studio_prev_post_save_hook
+    if prev is not None:
+        hook = _studio_resolve_hook(prev)
+        if callable(hook):
+            # Not swallowed: the existing hook's failures are reported by
+            # Jupyter exactly as they were before this hook was chained.
+            hook(model=model, os_path=os_path, contents_manager=contents_manager, **kwargs)
+    try:
+        if _os.environ.get("STUDIO_CHANGE_TRACKING", "1") == "0" or not os_path:
+            return
+        _ct_threading.Thread(
+            target=_studio_send_claim,
+            args=(_os.path.abspath(str(os_path)),),
+            name="studio-change-claim",
+            daemon=True,
+        ).start()
+    except Exception as e:  # noqa: BLE001
+        _ct_log.debug("studio change claim not sent: %s", e)
+
+
+c.FileContentsManager.post_save_hook = _studio_post_save

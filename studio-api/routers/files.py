@@ -19,6 +19,7 @@ from models import (
     FileWriteRequest,
     MkdirRequest,
 )
+from services.change_tracking.ledger import claim_safely, window_safely
 from workspace import PROTECTED_SUBDIRS, data_dir, is_protected, workflows_dir, workspace_root
 
 log = structlog.get_logger()
@@ -172,28 +173,32 @@ async def upload_file(
     path = _unique_path(target_dir, name)
 
     written = 0
-    try:
-        with open(path, "wb") as out:
-            while chunk := await file.read(_UPLOAD_CHUNK):
-                written += len(chunk)
-                if written > MAX_UPLOAD_BYTES:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=(
-                            f"File is larger than the "
-                            f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload "
-                            "limit."
-                        ),
-                    )
-                out.write(chunk)
-    except Exception:
-        # Never leave a partial file behind pretending to be data — a truncated
-        # CSV that looks uploaded is worse than a failed upload.
+    # A window, not a point claim: a large upload streams for longer than a
+    # claim's grace period, and the change tracker must not split it into an
+    # attributed create and an "unknown" modify.
+    with window_safely([path], actor="user", actor_source="explicit"):
         try:
-            os.unlink(path)
-        except OSError:
-            pass
-        raise
+            with open(path, "wb") as out:
+                while chunk := await file.read(_UPLOAD_CHUNK):
+                    written += len(chunk)
+                    if written > MAX_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=(
+                                f"File is larger than the "
+                                f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload "
+                                "limit."
+                            ),
+                        )
+                    out.write(chunk)
+        except Exception:
+            # Never leave a partial file behind pretending to be data — a
+            # truncated CSV that looks uploaded is worse than a failed upload.
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
 
     log.info("file_uploaded", path=path, bytes=written)
     return {
@@ -348,6 +353,8 @@ async def read_file(path: str = Query(..., description="File path")) -> FileRead
 async def write_file(req: FileWriteRequest) -> dict[str, str | int]:
     """Write file content."""
     resolved = _safe_path(req.path)
+    # Claimed before the write so the change tracker records it as the user's.
+    claim_safely([resolved], actor="user", actor_source="explicit")
     os.makedirs(os.path.dirname(resolved), exist_ok=True)
     with open(resolved, "w") as f:
         f.write(req.content)
@@ -362,10 +369,12 @@ async def delete_file(path: str = Query(..., description="Path to delete")) -> d
     if not os.path.exists(resolved):
         raise HTTPException(status_code=404, detail="Path not found")
 
-    if os.path.isdir(resolved):
-        shutil.rmtree(resolved)
-    else:
-        os.remove(resolved)
+    # A window: removing a large tree can outlast a point claim's grace.
+    with window_safely([resolved], actor="user", actor_source="explicit"):
+        if os.path.isdir(resolved):
+            shutil.rmtree(resolved)
+        else:
+            os.remove(resolved)
 
     log.info("file_deleted", path=resolved)
     return {"status": "deleted", "path": resolved}
@@ -375,6 +384,7 @@ async def delete_file(path: str = Query(..., description="Path to delete")) -> d
 async def mkdir(req: MkdirRequest) -> dict[str, str]:
     """Create a directory."""
     resolved = _safe_path(req.path)
+    claim_safely([resolved], actor="user", actor_source="explicit")
     os.makedirs(resolved, exist_ok=True)
     log.info("directory_created", path=resolved)
     return {"status": "created", "path": resolved}

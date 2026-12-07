@@ -21,6 +21,7 @@ from models import (
     WorkflowProjectRunResponse,
     WorkflowRunResponse,
 )
+from services.change_tracking.ledger import window_safely
 from services.execution_sites import (
     apply_generator_site_defaults,
     hide_managed_params,
@@ -244,7 +245,10 @@ async def delete_project(project_id: str) -> dict:
             status_code=403, detail="Refusing to delete outside the workflows directory"
         )
 
-    result = await remove_project(project_dir)
+    # A window: cancelling runs and removing the tree takes a while, and every
+    # deletion in it is the user's.
+    with window_safely([project_dir], actor="user", actor_source="explicit"):
+        result = await remove_project(project_dir)
     if result.get("status") != "deleted":
         # 409, not 500: nothing is broken, the files are just busy right now.
         raise HTTPException(
@@ -256,6 +260,25 @@ async def delete_project(project_id: str) -> dict:
 
 class RenameProjectRequest(BaseModel):
     name: str
+
+
+def _notify_tracker_renamed(old_dir: str, old_id: str, new_id: str) -> None:
+    """Tell the change tracker a project moved. Never raises: the folder has
+    already moved, and a tracker problem must not report the rename failed.
+
+    Only for projects under the tracked root: a legacy-root project
+    (~/work/workflows) has no history, and its id may equal a tracked
+    project's — notifying would move *that* project's history and tombstone
+    its id."""
+    try:
+        from services.change_tracking import config, tracker
+
+        if os.path.realpath(os.path.dirname(old_dir)) != config.projects_root():
+            return
+
+        tracker.notify_project_renamed(old_id, new_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_claim_failed", op="rename", error=str(e))
 
 
 @router.post("/projects/{project_id}/rename")
@@ -277,10 +300,23 @@ async def rename_project(project_id: str, req: RenameProjectRequest) -> dict:
             detail="A run is being prepared for this workflow. Wait for it, then rename.",
         )
 
-    try:
-        moved = project_rename.rename_project_dir(proj, req.name, project_roots())
-    except project_rename.RenameError as e:
-        raise HTTPException(status_code=e.status, detail=e.detail) from None
+    # Both sides of the move are the user's: the old dir's deletions, the new
+    # dir's creations and the catalog rewrite rename_project_dir does after.
+    # The target is computed the way rename_project_dir does; an invalid name
+    # makes it raise, and a window on a path that never appears costs nothing.
+    old_dir = proj["project_dir"]
+    new_dir_guess = os.path.join(os.path.dirname(old_dir), (req.name or "").strip())
+    with window_safely(
+        [old_dir, new_dir_guess], actor="user", actor_source="explicit"
+    ):
+        try:
+            moved = project_rename.rename_project_dir(proj, req.name, project_roots())
+        except project_rename.RenameError as e:
+            raise HTTPException(status_code=e.status, detail=e.detail) from None
+        # Before any await: the tracker re-keys the old id's pending batch and
+        # shadow history to the new id, and must do so before the watcher's
+        # events for the move are sealed under the old one.
+        _notify_tracker_renamed(old_dir, project_id, os.path.basename(moved["new_dir"]))
 
     # The folder has moved; a failure from here on must not report the rename
     # as failed, or the user retries a move that already happened.
@@ -379,14 +415,17 @@ async def generate_workflow(
     env = await workflow_secrets.subprocess_env()
 
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=project_dir,
-            env=env,
-        )
-        stdout, stderr = await communicate_or_kill(proc, _CMD_TIMEOUT)
+        # The generator writes the catalogs in the project as the user asked;
+        # a window keeps a slow generator's files in one attributed commit.
+        with window_safely([project_dir], actor="user", actor_source="explicit"):
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=project_dir,
+                env=env,
+            )
+            stdout, stderr = await communicate_or_kill(proc, _CMD_TIMEOUT)
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")
         output = out

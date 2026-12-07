@@ -195,6 +195,34 @@ CREATE TABLE IF NOT EXISTS workflow_secrets (
     value           TEXT NOT NULL,          -- secretbox-encrypted (S7)
     updated_at      TEXT NOT NULL
 );
+
+-- Automatic change tracking (services/change_tracking): one row per file per
+-- commit in a project's shadow repo (~/.studio/history/<project>.git). The
+-- repo is the source of truth — rows are rebuilt from its commit trailers on
+-- start if this table falls behind — so losing rows loses nothing.
+CREATE TABLE IF NOT EXISTS file_changes (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id      TEXT NOT NULL,
+    commit_sha      TEXT NOT NULL,
+    ts              TEXT NOT NULL,          -- ISO-8601 UTC
+    change_type     TEXT NOT NULL,          -- create|modify|rename|delete
+    path            TEXT NOT NULL,          -- project-relative posix
+    old_path        TEXT,                   -- rename source
+    actor           TEXT NOT NULL,          -- user | ai:<name> | unknown
+    actor_source    TEXT NOT NULL,          -- explicit|hook|inferred|none
+    session_id      TEXT,
+    bytes           INTEGER,                -- size after the change; NULL for delete
+    UNIQUE (commit_sha, path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_file_changes_project_ts
+    ON file_changes (project_id, ts);
+CREATE INDEX IF NOT EXISTS idx_file_changes_project_path
+    ON file_changes (project_id, path, ts);
+CREATE INDEX IF NOT EXISTS idx_file_changes_actor
+    ON file_changes (project_id, actor, ts);
+CREATE INDEX IF NOT EXISTS idx_file_changes_session
+    ON file_changes (session_id);
 """
 
 
@@ -993,3 +1021,78 @@ class Database:
         ) as cursor:
             row = await cursor.fetchone()
         return bool(row["used"]) if row else False
+
+    # --- File change index (services/change_tracking) ---
+
+    _FILE_CHANGE_COLS = (
+        "project_id", "commit_sha", "ts", "change_type", "path", "old_path",
+        "actor", "actor_source", "session_id", "bytes",
+    )
+
+    async def add_file_changes(self, rows: list[dict[str, Any]]) -> int:
+        """Insert change rows; duplicates (same commit + path) are ignored, so
+        a rebuild can re-offer rows that are already there. Returns the
+        number inserted."""
+        if not rows:
+            return 0
+        cols = self._FILE_CHANGE_COLS
+        cursor = await self.db.executemany(
+            f"INSERT OR IGNORE INTO file_changes ({', '.join(cols)}) "
+            f"VALUES ({', '.join('?' for _ in cols)})",
+            [tuple(r.get(c) for c in cols) for r in rows],
+        )
+        await self.db.commit()
+        return max(0, cursor.rowcount or 0)
+
+    async def list_file_changes(
+        self,
+        project_id: str,
+        *,
+        path: str | None = None,
+        actor: str | None = None,
+        session_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        """Newest first. ``path`` matches either side of a rename."""
+        where = ["project_id = ?"]
+        params: list[Any] = [project_id]
+        if path is not None:
+            where.append("(path = ? OR old_path = ?)")
+            params += [path, path]
+        if actor is not None:
+            where.append("actor = ?")
+            params.append(actor)
+        if session_id is not None:
+            where.append("session_id = ?")
+            params.append(session_id)
+        params.append(max(1, int(limit)))
+        async with self.db.execute(
+            f"SELECT * FROM file_changes WHERE {' AND '.join(where)} "
+            "ORDER BY ts DESC, id DESC LIMIT ?",
+            params,
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    async def count_file_change_commits(self, project_id: str) -> int:
+        async with self.db.execute(
+            "SELECT COUNT(DISTINCT commit_sha) AS n FROM file_changes WHERE project_id = ?",
+            (project_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return int(row["n"]) if row else 0
+
+    async def rename_file_changes_project(self, old_id: str, new_id: str) -> int:
+        cursor = await self.db.execute(
+            "UPDATE file_changes SET project_id = ? WHERE project_id = ?",
+            (new_id, old_id),
+        )
+        await self.db.commit()
+        return cursor.rowcount or 0
+
+    async def delete_file_changes(self, project_id: str) -> int:
+        cursor = await self.db.execute(
+            "DELETE FROM file_changes WHERE project_id = ?", (project_id,)
+        )
+        await self.db.commit()
+        return cursor.rowcount or 0

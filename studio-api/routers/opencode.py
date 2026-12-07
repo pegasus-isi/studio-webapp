@@ -27,6 +27,7 @@ endpoints already hand out.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping
 
 import httpx
@@ -126,6 +127,43 @@ def _forward_headers(incoming: Mapping[str, str], auth: dict[str, str]) -> dict[
     return headers
 
 
+def _begin_activity(method: str, path: str) -> object | None:
+    """Mark the agent as active while a session POST is in flight.
+
+    The change tracker credits otherwise-unattributed edits made during (and
+    shortly after) an OpenCode turn to the agent. Only the method and path are
+    looked at — no payload is parsed — and it is in-memory only. Never raises.
+
+    Known limit: this sees requests, not turns. The UI prompts with
+    ``prompt_async``, which answers as soon as the prompt is queued, so the
+    span closes at once and what counts is the activity window after it
+    (STUDIO_CHANGE_TRACKING_BOT_WINDOW_S, 120 s): agent edits later in a long
+    turn are not credited to it, and an unclaimed edit by the user within
+    the window is. Knowing when a turn really ends means reading OpenCode's
+    event stream, which the Python side deliberately never parses.
+    """
+    if method != "POST" or not path.lstrip("/").startswith("session/"):
+        return None
+    try:
+        from services.change_tracking.ledger import OPENCODE_ACTOR, ledger
+
+        return ledger.begin_activity(OPENCODE_ACTOR)
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_claim_failed", source="opencode", error=str(e))
+        return None
+
+
+def _end_activity(token: object | None) -> None:
+    if token is None:
+        return
+    try:
+        from services.change_tracking.ledger import ledger
+
+        ledger.end_activity(token)
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_claim_failed", source="opencode", error=str(e))
+
+
 def _upstream_url(path: str, request: Request) -> str:
     """The agent server URL for this request, query string preserved exactly.
 
@@ -166,6 +204,7 @@ async def proxy(path: str, request: Request) -> Response:
     headers = _forward_headers(request.headers, headers)
 
     body = await request.body()
+    activity = _begin_activity(request.method, path)
     client = httpx.AsyncClient(timeout=_TIMEOUT)
     try:
         # Inside the try with the send: building the request can fail on its
@@ -180,15 +219,25 @@ async def proxy(path: str, request: Request) -> Response:
         )
         upstream = await client.send(upstream_request, stream=True)
     except httpx.InvalidURL as e:
+        _end_activity(activity)
         await client.aclose()
         log.warning("opencode_proxy_bad_path", path=path, error=str(e))
         return JSONResponse({"detail": f"Invalid path: {e}"}, status_code=400)
     except httpx.HTTPError as e:
+        _end_activity(activity)
         await client.aclose()
         log.warning("opencode_proxy_failed", path=path, error=str(e))
         return JSONResponse(
             {"detail": f"Chat engine unreachable: {e}"}, status_code=502
         )
+    except BaseException:
+        # Anything else (the client went away mid-send: CancelledError) must
+        # not leave the span open: an open span credits every unclaimed
+        # change in every project to the agent until MAX_ACTIVITY_OPEN_S.
+        _end_activity(activity)
+        with contextlib.suppress(Exception):
+            await client.aclose()
+        raise
 
     async def relay():
         # aiter_raw, not aiter_bytes: the response headers are forwarded
@@ -199,6 +248,7 @@ async def proxy(path: str, request: Request) -> Response:
             async for chunk in upstream.aiter_raw():
                 yield chunk
         finally:
+            _end_activity(activity)
             await upstream.aclose()
             await client.aclose()
 

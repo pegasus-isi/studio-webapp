@@ -18,6 +18,7 @@ from routers import (
     dashboard,
     files,
     health,
+    history,
     jupyter,
     knowledge,
     llm,
@@ -324,7 +325,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     notification_engine.start(db, scan_root)
     await notification_engine.refresh_prefs()
 
+    # Automatic change tracking: a watcher over the workflows dir commits every
+    # project change into a shadow git repo under ~/.studio/history. start()
+    # only schedules work (the startup reconcile runs on the tracker's own
+    # worker), so it cannot delay the API coming up; a failure here costs the
+    # history, never the app. STUDIO_CHANGE_TRACKING=0 makes it a no-op.
+    from services.change_tracking import tracker as change_tracker
+
+    try:
+        await change_tracker.start(db)
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_tracking_start_failed", error=str(e))
+
     yield
+    # Stop the tracker first: its final commits still need the DB.
+    try:
+        await change_tracker.stop()
+    except Exception as e:  # noqa: BLE001
+        log.warning("change_tracking_stop_failed", error=str(e))
     # Cleanup terminal sessions and running tool processes
     await notification_engine.stop()
     prune_task.cancel()
@@ -397,6 +415,7 @@ app.include_router(dashboard.router)
 app.include_router(provisioning.router)
 app.include_router(pegasus_bot.router)
 app.include_router(marketplace.router)
+app.include_router(history.router)
 
 
 @app.get("/api/whoami")

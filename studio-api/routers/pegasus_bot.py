@@ -59,6 +59,16 @@ async def proxy(path: str, request: Request) -> Response:
             content='{"detail": "PegasusAI Bot server unreachable"}',
             media_type="application/json",
         )
+    if top == "search" and 200 <= upstream.status_code < 300:
+        # The bot's answer becomes a notebook cell; the change tracker credits
+        # the next notebook save to the bot (inferred, not proven: Studio never
+        # sees the cell itself). In-memory only, and never fails the reply.
+        try:
+            from services.change_tracking.ledger import ledger
+
+            ledger.record_bot_search()
+        except Exception as e:  # noqa: BLE001
+            log.warning("change_claim_failed", source="pegasus_bot", error=str(e))
     return Response(
         status_code=upstream.status_code,
         content=upstream.content,

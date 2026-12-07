@@ -1,0 +1,493 @@
+"""ChangeTracker / store behaviour fixed after review: background watcher
+start, baseline retry, per-pass byte budget and chunked staging, purge as a
+worker job, byte-exact storage despite a project's .gitattributes, index stat
+data, symlinked project folders, the shutdown budget and the diff cap.
+
+Every wait polls with a deadline; nothing relies on a fixed sleep.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import pytest
+
+_STUDIO_API = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _STUDIO_API not in sys.path:
+    sys.path.insert(0, _STUDIO_API)
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    """A tmp workspace with tracking on; returns the workflows dir."""
+    home = Path(os.path.realpath(tmp_path)) / "home"
+    (home / "workflows").mkdir(parents=True)
+    for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                "STUDIO_INTERNAL_SECRET"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("STUDIO_WORKSPACE_DIR", str(home))
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING", "1")
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_QUIET_S", "0.2")
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_MAX_WAIT_S", "1")
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_POLL_S", "3600")
+    from services import terminal_sessions
+    from services.change_tracking.ledger import ledger
+
+    monkeypatch.setattr(terminal_sessions, "_sessions", {})
+    ledger.clear()
+    yield home / "workflows"
+    ledger.clear()
+
+
+async def until(cond: Callable[[], Any], timeout: float = 15.0, msg: str = "") -> Any:
+    deadline = time.monotonic() + timeout
+    while True:
+        value = cond()
+        if asyncio.iscoroutine(value):
+            value = await value
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out after {timeout}s: {msg} (last={value!r})")
+        await asyncio.sleep(0.05)
+
+
+def run_tracker(ws: Path, body: Callable[[Any, Any], Awaitable[Any]]) -> Any:
+    """Run ``body(tracker, db)`` with a private tracker on a real DB."""
+    from db import Database
+    from services.change_tracking.worker import ChangeTracker
+
+    async def go():
+        db = Database(db_path=str(ws.parent.parent / "studio.db"))
+        await db.connect()
+        tracker = ChangeTracker()
+        await tracker.start(db)
+        try:
+            return await body(tracker, db)
+        finally:
+            await tracker.stop()
+            await db.close()
+
+    return asyncio.run(go())
+
+
+async def _log(pid: str) -> list[dict]:
+    from services.change_tracking import store
+
+    return await store.log(pid, limit=1000)
+
+
+async def _tree_paths(pid: str) -> set[str]:
+    from services.change_tracking import store
+
+    out = (await store.git(pid, "ls-tree", "-r", "-z", "--name-only", "HEAD")).decode()
+    return {p for p in out.split("\0") if p}
+
+
+# --- watcher start off the startup path ------------------------------------------
+
+
+@pytest.fixture
+def slow_observer(monkeypatch):
+    """watchdog's Observer whose start() blocks until ``gate`` is set — a
+    stand-in for inotify adding watches to a very large tree."""
+    import watchdog.observers as wo
+
+    real = wo.Observer
+    state = type("S", (), {})()
+    state.gate = threading.Event()
+    state.entered = threading.Event()
+    state.instances = []
+
+    class Slow(real):  # type: ignore[misc, valid-type]
+        def start(self):
+            state.instances.append(self)
+            state.entered.set()
+            state.gate.wait(30)
+            return super().start()
+
+    monkeypatch.setattr(wo, "Observer", Slow)
+    yield state
+    state.gate.set()
+
+
+def test_start_returns_before_the_watcher_is_up(ws, slow_observer):
+    async def body(tracker, db):
+        # start() has returned (run_tracker awaited it) while the observer is
+        # still blocked in its walk.
+        assert tracker.running
+        await until(slow_observer.entered.is_set, msg="watcher start entered")
+        assert tracker._watcher_starting
+        # Not started yet is not dead: the liveness check must not fall back
+        # to polling meanwhile.
+        tracker._next_liveness = 0
+        tracker._tick()
+        assert tracker.polling is False
+
+        slow_observer.gate.set()
+        await until(lambda: not tracker._watcher_starting, msg="watcher started")
+        assert tracker._watcher.alive()
+        tracker._next_liveness = 0
+        tracker._tick()
+        assert tracker.polling is False
+        return True
+
+    t0 = time.monotonic()
+    assert run_tracker(ws, body)
+    assert time.monotonic() - t0 < 10
+
+
+def test_stop_while_the_watcher_is_still_starting(ws, slow_observer):
+    async def body(tracker, db):
+        await until(slow_observer.entered.is_set, msg="watcher start entered")
+        t0 = time.monotonic()
+        await tracker.stop()
+        assert time.monotonic() - t0 < 4.0
+        assert not tracker.running
+        # The walk finishes after the stop: the observer it built must be
+        # stopped by the starting thread itself, not left running.
+        slow_observer.gate.set()
+        obs = slow_observer.instances[0]
+        await until(lambda: obs.ident is not None and not obs.is_alive(),
+                    msg="late observer stopped")
+        return True
+
+    assert run_tracker(ws, body)
+
+
+# --- claim token -------------------------------------------------------------------
+
+
+def test_start_creates_the_claim_token(ws):
+    from services.change_tracking import config
+
+    token_file = Path(config.history_root()) / ".claim-token"
+    assert not token_file.exists()
+
+    async def body(tracker, db):
+        return token_file.exists()
+
+    assert run_tracker(ws, body)
+    assert token_file.read_text().strip()
+
+
+# --- baseline ------------------------------------------------------------------------
+
+
+def test_commitless_repo_still_gets_a_baseline(ws):
+    """A first pass that died after `git init` leaves a repo with no commits;
+    the project must still be baselined, not recorded as all-new files."""
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "a.txt").write_text("a\n")
+    (p / "b.txt").write_text("b\n")
+    asyncio.run(store.ensure_repo("p"))
+    assert store.repo_exists("p") and asyncio.run(store.head("p")) is None
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        return await _log("p"), await db.list_file_changes("p")
+
+    commits, rows = run_tracker(ws, body)
+    assert [c["baseline"] for c in commits] == [True]
+    assert {f["path"] for f in commits[0]["files"]} == {"a.txt", "b.txt"}
+    assert rows == []
+
+
+# --- byte budget + chunked staging -----------------------------------------------------
+
+
+def test_byte_budget_spreads_a_big_project_over_passes(ws, monkeypatch):
+    from services.change_tracking import store
+
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_MAX_BYTES", "1000")
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_MAX_PROJECT_BYTES", "350")
+    monkeypatch.setattr(store, "STAGE_CHUNK", 2)
+    p = ws / "p"
+    p.mkdir()
+    for i in range(6):
+        (p / f"base{i}.txt").write_bytes(b"%d" % i * 100)
+
+    async def body(tracker, db):
+        # Pre-existing project: one baseline, assembled over several passes
+        # (flush waits for the reconciles the budget queues).
+        await tracker.flush("p")
+        commits = await _log("p")
+        assert [c["baseline"] for c in commits] == [True], commits
+        assert await _tree_paths("p") == {f"base{i}.txt" for i in range(6)}
+
+        for i in range(7):
+            (p / f"new{i}.txt").write_bytes(b"n" * 100)
+        await tracker.flush("p")
+        await until(lambda: tracker.wait_idle(5), msg="idle")
+        await tracker.flush("p")
+        rows = await db.list_file_changes("p")
+        return await _log("p"), rows, await _tree_paths("p")
+
+    commits, rows, tree = run_tracker(ws, body)
+    assert {f"new{i}.txt" for i in range(7)} <= tree
+    assert {r["path"] for r in rows} == {f"new{i}.txt" for i in range(7)}
+    assert all(r["change_type"] == "create" for r in rows)
+    # 7 x 100 bytes under a 350-byte budget cannot be one commit.
+    assert len([c for c in commits if not c["baseline"]]) >= 2
+
+
+# --- purge ---------------------------------------------------------------------------
+
+
+def test_purge_while_edits_are_pending(ws, monkeypatch):
+    from services.change_tracking import store
+
+    # Batches never seal on their own during the test: the pending edits are
+    # still pending when purge runs, and a late watcher event cannot turn
+    # into a commit before the assertions.
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_QUIET_S", "60")
+    monkeypatch.setenv("STUDIO_CHANGE_TRACKING_MAX_WAIT_S", "120")
+    p = ws / "p"
+    p.mkdir()
+    (p / "a.txt").write_text("a\n")
+
+    async def body(tracker, db):
+        await until(lambda: not tracker._watcher_starting, msg="watcher up")
+        await tracker.flush("p")
+        (p / "b.txt").write_text("b\n")
+        await tracker.flush("p")
+        assert await db.list_file_changes("p")
+
+        (p / "c.txt").write_text("c\n")
+        (p / "a.txt").write_text("a2\n")
+        await until(lambda: {"a.txt", "c.txt"} <= set(
+            getattr(tracker._pending.get("p"), "paths", {})), msg="edits pending")
+        result = await tracker.purge("p")
+        assert result["repo"] is True and result["rows"] >= 1
+        # (Not asserting _pending is empty: FSEvents may deliver a duplicate
+        # event late, which is a new edit as far as the tracker can tell.)
+        assert not store.repo_exists("p")
+        assert not os.path.exists(store.config.repo_path("p"))
+        assert await db.list_file_changes("p") == []
+        # Nothing queued for it either.
+        assert not any(j[0] == "batch" and j[1].project_id == "p" for j in tracker._high)
+        assert ("reconcile", "p") not in tracker._low
+        return True
+
+    assert run_tracker(ws, body)
+
+
+def test_purge_from_another_loop(ws):
+    """The history router may run on a different loop than the tracker
+    (TestClient's portal); purge must hop over like flush does."""
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "a.txt").write_text("a\n")
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        assert store.repo_exists("p")
+        result = await asyncio.to_thread(asyncio.run, tracker.purge("p"))
+        assert result == {"repo": True, "rows": 0}
+        return not store.repo_exists("p")
+
+    assert run_tracker(ws, body)
+
+
+def test_purge_without_a_running_tracker(ws):
+    from services.change_tracking import store
+    from services.change_tracking.worker import ChangeTracker
+
+    (ws / "p").mkdir()
+    asyncio.run(store.ensure_repo("p"))
+
+    class FakeDB:
+        async def delete_file_changes(self, pid):
+            return 3
+
+    result = asyncio.run(ChangeTracker().purge("p", db=FakeDB()))
+    assert result == {"repo": True, "rows": 3}
+    assert not store.repo_exists("p")
+
+
+# --- byte-exact storage ----------------------------------------------------------------
+
+
+def test_project_gitattributes_cannot_change_stored_bytes(ws):
+    from services.change_tracking import config, store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / ".gitattributes").write_text("* text eol=crlf ident\n")
+    crlf = b"line one\r\nline two\r\n$Id: keep-me $\r\n"
+    (p / "win.txt").write_bytes(crlf)
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        sha = await store.head("p")
+        return sha, await store.show_file("p", sha, "win.txt")
+
+    sha, content = run_tracker(ws, body)
+    assert sha
+    assert content == crlf
+    attrs = Path(config.repo_path("p"), "info", "attributes").read_text()
+    assert "* -text -eol -filter -ident -working-tree-encoding" in attrs
+
+
+# --- index stat data -------------------------------------------------------------------
+
+
+def test_reset_index_keeps_stat_data(ws):
+    """After reset_index every entry has cached stat data, so `ls-files -m`
+    stats instead of re-hashing the project on every pass."""
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    for i in range(5):
+        (p / f"f{i}.txt").write_text(f"{i}\n")
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        await store.reset_index("p", str(p))
+        return (await store.git("p", "ls-files", "--debug", work_tree=str(p))).decode()
+
+    debug = run_tracker(ws, body)
+    mtimes = [line.split(":", 1)[1].strip() for line in debug.splitlines()
+              if line.strip().startswith("mtime:")]
+    assert len(mtimes) == 5
+    assert all(m != "0:0" for m in mtimes), debug
+
+
+# --- symlinked project folder ----------------------------------------------------------
+
+
+def test_project_replaced_by_symlink_is_not_recorded_as_deleted(ws, tmp_path):
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "a.txt").write_text("a\n")
+    elsewhere = Path(os.path.realpath(tmp_path)) / "elsewhere"
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        before = await store.head("p")
+        p.rename(elsewhere)
+        p.symlink_to(elsewhere, target_is_directory=True)
+        await tracker.reconcile("p")
+        await tracker.flush("p")
+        assert "p" in tracker._symlink_warned
+        return before, await store.head("p"), await db.list_file_changes("p")
+
+    before, after, rows = run_tracker(ws, body)
+    assert before and after == before
+    assert not any(r["change_type"] == "delete" for r in rows)
+
+
+# --- shutdown budget -------------------------------------------------------------------
+
+
+def test_stop_stays_within_budget_with_a_stuck_job(ws, monkeypatch):
+    from services.change_tracking.worker import ChangeTracker
+
+    async def stuck(self, pid, sealed):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(ChangeTracker, "_commit_project", stuck)
+    (ws / "p").mkdir()
+
+    async def go():
+        tracker = ChangeTracker()
+        await tracker.start(None)
+        tracker._on_hints([("p", "x.txt", time.time(), "create")])
+        tracker._seal("p")
+        await until(lambda: tracker._busy, msg="job running")
+        t0 = time.monotonic()
+        await tracker.stop()
+        return time.monotonic() - t0
+
+    assert asyncio.run(go()) < 4.0
+
+
+# --- diff cap --------------------------------------------------------------------------
+
+
+def test_diff_is_capped(ws):
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "big.txt").write_text("".join(f"line {i}\n" for i in range(5000)))
+
+    async def body(tracker, db):
+        # The baseline: its patch is the whole project, the case the cap is for.
+        await tracker.flush("p")
+        sha = await store.head("p")
+        full, full_cut = await store.diff_limited("p", sha, max_bytes=10_000_000)
+        cut, was_cut = await store.diff_limited("p", sha, max_bytes=1000)
+        return full, full_cut, cut, was_cut
+
+    full, full_cut, cut, was_cut = run_tracker(ws, body)
+    assert not full_cut and "+line 4999" in full
+    assert was_cut and len(cut.encode()) <= 1000 and full.startswith(cut)
+
+
+# --- rename notification ---------------------------------------------------------------
+
+
+def test_rename_notifies_tracker_only_for_tracked_root(ws, monkeypatch):
+    import routers.workflows as wf
+    from services.change_tracking import tracker
+
+    calls = []
+    monkeypatch.setattr(tracker, "notify_project_renamed",
+                        lambda old, new: calls.append((old, new)))
+    legacy = ws.parent / "work" / "workflows"
+    (legacy / "proj").mkdir(parents=True)
+    (ws / "proj").mkdir()
+
+    wf._notify_tracker_renamed(str(legacy / "proj"), "proj", "proj2")
+    assert calls == []
+    wf._notify_tracker_renamed(str(ws / "proj"), "proj", "proj2")
+    assert calls == [("proj", "proj2")]
+
+
+# --- off-loop attribution ----------------------------------------------------------------
+
+
+def test_big_batch_is_attributed_off_loop_with_seal_time_claims(ws, monkeypatch):
+    """A batch over INLINE_ATTRIBUTION paths is attributed in a thread, and
+    still from the claims as they were at seal time."""
+    import services.change_tracking.worker as worker_mod
+    from services.change_tracking.ledger import ledger
+
+    monkeypatch.setattr(worker_mod, "INLINE_ATTRIBUTION", 3)
+    p = ws / "p"
+    p.mkdir()
+    (p / "seed.txt").write_text("seed\n")
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        paths = [f"u{i}.txt" for i in range(10)]
+        ledger.claim([str(p / r) for r in paths], actor="user")
+        now = time.time()
+        for r in paths:
+            (p / r).write_text(r)
+        tracker._on_hints([("p", r, now, "create") for r in paths])
+        sealed = tracker._seal("p")
+        assert sealed is not None and sealed.tasks  # went to a thread
+        await tracker.flush("p")
+        return await db.list_file_changes("p")
+
+    rows = run_tracker(ws, body)
+    got = {r["path"]: (r["actor"], r["actor_source"]) for r in rows}
+    assert {got.get(f"u{i}.txt") for i in range(10)} == {("user", "explicit")}
