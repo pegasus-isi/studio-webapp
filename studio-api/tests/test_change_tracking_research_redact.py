@@ -130,7 +130,9 @@ def test_secret_named_keys_are_dropped():
 
 def test_payload_caps_lists_and_depth_and_never_raises():
     out = redact.payload({"l": list(range(1000))})
-    assert len(out["l"]) <= 200
+    # 200 items, plus one marker saying how many were cut.
+    assert out["l"][:200] == list(range(200))
+    assert len(out["l"]) <= 201
 
     deep: dict = {}
     cur = deep
@@ -192,7 +194,13 @@ def test_digest_and_content(monkeypatch):
     assert redact.digest(b"hello") == d
 
     monkeypatch.delenv("STUDIO_RESEARCH_CAPTURE_TEXT", raising=False)
-    assert redact.content(f"write to {EMAIL}") == redact.text(f"write to {EMAIL}")
+    # content() only caps: the regexes run on the events writer thread (R4),
+    # so the email is still here and is removed before the INSERT.
+    from services.research import config
+
+    assert redact.content(f"write to {EMAIL}") == f"write to {EMAIL}"
+    big = "z" * (config.max_field_bytes() * 2)
+    assert len(redact.content(big).encode()) <= config.max_field_bytes() + 64
     monkeypatch.setenv("STUDIO_RESEARCH_CAPTURE_TEXT", "0")
     assert redact.content("abc") == redact.digest("abc")
     assert redact.content(None) is None

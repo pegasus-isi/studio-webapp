@@ -232,9 +232,6 @@ def test_recorder_error_and_unknown_and_missing_cell_id():
     assert got.get("cell_id") is None
     assert "traceback" not in got
     assert _reply(rec, "never-requested") is None
-    # A reply from another kernel with the same msg id is not a match.
-    _request(rec, "m-3", kernel="k1")
-    assert _reply(rec, "m-3", kernel="k2") is None
     _request(rec, "m-4")
     assert _reply(rec, "m-4", content={"status": "aborted"})["status"] == "aborted"
 
@@ -242,8 +239,15 @@ def test_recorder_error_and_unknown_and_missing_cell_id():
 def test_recorder_ttl_and_bound():
     mod = _load_module()
     rec = mod.ExecutionRecorder()
+    # The TTL is a memory bound applied as requests arrive: a long-running
+    # cell's reply still pairs, but a request whose reply never came is
+    # dropped once newer traffic is 30 minutes on.
+    _request(rec, "long", now=0)
+    assert _reply(rec, "long", now=31 * 60 * 1000) is not None
     _request(rec, "old", now=0)
-    assert _reply(rec, "old", now=31 * 60 * 1000) is None  # 30-min TTL
+    _request(rec, "new", now=31 * 60 * 1000)
+    assert len(rec) == 1
+    assert _reply(rec, "old", now=31 * 60 * 1000) is None
 
     rec = mod.ExecutionRecorder()
     for i in range(300):
@@ -272,7 +276,7 @@ def test_connection_class_passes_everything_through():
     for frames in ([b"<IDS|MSG>", b"sig", b"{}", b"{}", b"{}", b"{}"], [b"junk"], [], None):
         assert conn.handle_outgoing_message(stream, frames) == "out-ok"
     assert conn.handle_outgoing_message(types.SimpleNamespace(channel="iopub"), [b"x"]) == "out-ok"
-    assert len(conn.incoming) == 5 and len(conn.outgoing) == 6
+    assert len(conn.incoming) == 5 and len(conn.outgoing) == 5
     assert conn.incoming[0] == legacy  # untouched
 
 

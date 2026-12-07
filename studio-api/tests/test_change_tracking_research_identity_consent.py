@@ -186,6 +186,9 @@ def test_active_transitions(research_home):
         assert events.active() is False  # no consent yet
         consent.grant()
         wait_for(events.active, timeout=5, msg="active after grant")
+        # Written before the withdrawal: a withdrawal drops what is still
+        # queued, including this grant's own ConsentGranted event.
+        assert events.wait_written(5)
         consent.withdraw()
         assert events.active() is False  # immediately, not eventually
         consent.grant()

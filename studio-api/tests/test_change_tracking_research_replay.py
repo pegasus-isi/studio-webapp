@@ -27,6 +27,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -110,8 +111,6 @@ def _mock_bot(monkeypatch) -> None:
 
 
 def _ingest(c, home: Path) -> None:
-    import time
-
     from services.research import config
 
     now = int(time.time() * 1000)
@@ -176,6 +175,7 @@ def _run_session(rapp, monkeypatch) -> Path:
         # 2. the chat turn
         chat_turn(c, f"My key is {AWS_KEY} and {SK_ANT}; please write util.py",
                   request_id=REQ, conversation_id=CONV)
+        chat_done = time.monotonic()
         assert (project_dir(c, PID) / "out.txt").read_text().strip() == "42"
         settle(c, PID, lambda: len(rows_for(c, PID, "util.py")) >= 2
                and rows_for(c, PID, "out.txt"))
@@ -195,7 +195,14 @@ def _run_session(rapp, monkeypatch) -> Path:
             "problem_label": "Problem 2", "latency_ms": 2100, "ts_ms": 1_796_637_750_000,
             "feedback_source": "toolbar"}).status_code == 200
 
-        # 5. rename outside Studio
+        # 5. rename outside Studio. The run_command's all-projects window
+        #    still claims unclaimed edits for the ledger's claim grace after
+        #    the command ends (v1 attribution); the student's own rename comes
+        #    later than that, so it is genuinely unattributed.
+        from services.change_tracking.ledger import post_s
+
+        wait_for(lambda: time.monotonic() - chat_done > post_s() + 0.5,
+                 timeout=post_s() + 5, interval=0.1, msg="claim grace over")
         os.rename(project_dir(c, PID) / "main.py", project_dir(c, PID) / "app.py")
         settle(c, PID, lambda: [x for x in rows_for(c, PID, "app.py")
                                 if x["change_type"] == "rename"])
@@ -319,6 +326,7 @@ def test_research_session_replay(rapp, monkeypatch):
     assert (ren[0]["CodeStateSection"], ren[0]["DestinationCodeStateSection"]) == \
         ("main.py", "app.py")
     assert ren[0]["EventInitiator"] == "X-Unknown"
+    assert ren[0]["X-Actor"] == "unknown"
 
     restore = util_edits[1]
     assert restore["X-Actor"] == "user" and restore["EventInitiator"] == "UserDirectAction"

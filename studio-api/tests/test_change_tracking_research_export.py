@@ -321,7 +321,10 @@ def test_bot_join(session, tmp_path, fixture, prefix):
     assert "cellbutton" in cell["X-BotCollections"] and "feedback" in cell["X-BotCollections"]
     assert cell["X-FeedbackValue"] == "1" and cell["X-FeedbackLabel"] == "helpful"
 
-    assert len(rounds) == 5
+    # One row per chat round and cell-button doc; feedback docs are not
+    # rounds, their value/label live in the link table.
+    assert len(rounds) == 4
+    assert {r["X-BotCollection"] for r in rounds} == {"chat", "cellbutton"}
     chat_rounds = sorted((r for r in rounds if r["X-BotCollection"] == "chat"),
                          key=lambda r: int(r["X-Round"]))
     assert [r["X-Round"] for r in chat_rounds] == ["1", "2", "3"]
