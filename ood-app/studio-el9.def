@@ -169,6 +169,10 @@ python3.12 -m pip uninstall -y \
 
 install -Dm644 /opt/build/docker/jupyter/jupyter_server_config.py \
     /etc/jupyter/jupyter_server_config.py
+# Loaded by the config from its own directory in research mode (notebook cell
+# executions); without it the hook is silently absent.
+install -Dm644 /opt/build/docker/jupyter/studio_jupyter_research.py \
+    /etc/jupyter/studio_jupyter_research.py
 
 # ---- supervisord ----
 python3.12 -m pip install --no-cache-dir supervisor
