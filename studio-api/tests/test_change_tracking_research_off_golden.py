@@ -169,8 +169,9 @@ def _run_script(c) -> None:
 
     # 3. a notebook cell execution reported to the research ingest endpoint.
     status = _ingest_attempt(c)
-    routes = {getattr(r, "path", "") for r in c.app.routes}
-    if "/api/research/ingest" in routes:
+    # openapi() rather than app.routes: included routers appear there as
+    # router objects with no .path of their own.
+    if "/api/research/ingest" in c.app.openapi().get("paths", {}):
         assert status == 204, status
     else:
         assert status == 404, status
