@@ -1126,6 +1126,11 @@ export function annexBundleUrl() {
   return apiUrl("provisioning/annex/bundle");
 }
 
+/** The same bundle with `vm-join.sh` added, for a VM the user created (#704). */
+export function annexVmBundleUrl() {
+  return apiUrl("provisioning/annex/vm-bundle");
+}
+
 /** Run `htcondor annex shutdown <user>`: release the nodes now. */
 /** Remove the annex's leftover request jobs (retired or held), when no node is up (#558). */
 export async function closeAnnexRequests() {

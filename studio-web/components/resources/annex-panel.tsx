@@ -55,9 +55,9 @@ import { CARD, FIELD, HINT, LABEL, StatusCard, type Tone } from "@/components/re
 import { cn, formatDuration } from "@/lib/utils";
 import { HelpPopover } from "@/components/ui/help-popover";
 
-type StepState = "done" | "current" | "todo";
+export type StepState = "done" | "current" | "todo";
 
-function Step({
+export function Step({
   n,
   state,
   title,
@@ -95,7 +95,7 @@ function Step({
 }
 
 /** A command block with a copy button. */
-function Cmd({ children }: { children: string }) {
+export function Cmd({ children }: { children: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {

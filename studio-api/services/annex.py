@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import io
 import os
 import re
 import shutil
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -310,6 +312,44 @@ def current_bundle() -> dict[str, Any] | None:
         "size": st.st_size,
         "created_at": int(st.st_mtime),
     }
+
+
+# The script that turns a VM into a node of the annex (#704). Shipped beside
+# this module rather than inlined, so it can be read and checked as shell.
+VM_JOIN_SCRIPT = Path(__file__).with_name("annex_vm_join.sh")
+
+
+def vm_bundle(bundle: dict[str, Any]) -> tuple[str, bytes]:
+    """The setup file for a VM: the current bundle plus ``vm-join.sh``.
+
+    The bundle `htcondor annex create` makes is meant for a Slurm job, but
+    its ``hpc.slurm`` starts the node directly when there is no Slurm, so a
+    VM can use the same files; vm-join.sh installs them as a service and
+    fixes what a VM needs that a batch job does not (#704). Built on each
+    download from the current bundle, so it always carries that file's
+    token and request, and nothing new is stored. A few tens of KB.
+
+    Raises ValueError if the bundle is not one directory's worth of files.
+    """
+    src = Path(bundle["path"])
+    out = io.BytesIO()
+    with tarfile.open(src) as tin, tarfile.open(fileobj=out, mode="w") as tout:
+        members = tin.getmembers()
+        tops = {m.name.split("/", 1)[0] for m in members}
+        if len(tops) != 1:
+            raise ValueError(f"unexpected setup file layout in {src.name}")
+        top = tops.pop()
+        for m in members:
+            if m.name == f"{top}/vm-join.sh":
+                continue
+            tout.addfile(m, tin.extractfile(m) if m.isfile() else None)
+        script = VM_JOIN_SCRIPT.read_bytes()
+        info = tarfile.TarInfo(f"{top}/vm-join.sh")
+        info.size = len(script)
+        info.mode = 0o755
+        info.mtime = int(time.time())
+        tout.addfile(info, io.BytesIO(script))
+    return f"{src.stem}-vm.tar", out.getvalue()
 
 
 async def _run_text(
