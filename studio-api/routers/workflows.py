@@ -7,6 +7,7 @@ import glob
 import json
 import os
 import re
+import time
 from typing import Literal
 
 import structlog
@@ -22,6 +23,7 @@ from models import (
     WorkflowRunResponse,
 )
 from services.change_tracking.ledger import window_safely
+from services.research import sources as _research
 from services.execution_sites import (
     apply_generator_site_defaults,
     hide_managed_params,
@@ -249,6 +251,9 @@ async def delete_project(project_id: str) -> dict:
     # deletion in it is the user's.
     with window_safely([project_dir], actor="user", actor_source="explicit"):
         result = await remove_project(project_dir)
+    _research.workflow_action(
+        "X-Project.Delete", project_id=project_id, status=result.get("status")
+    )
     if result.get("status") != "deleted":
         # 409, not 500: nothing is broken, the files are just busy right now.
         raise HTTPException(
@@ -414,6 +419,7 @@ async def generate_workflow(
 
     env = await workflow_secrets.subprocess_env()
 
+    t0 = time.monotonic()
     try:
         # The generator writes the catalogs in the project as the user asked;
         # a window keeps a slow generator's files in one attributed commit.
@@ -431,6 +437,10 @@ async def generate_workflow(
         output = out
         if err:
             output += f"\nstderr:\n{err}"
+        _research.workflow_generate(
+            project_id, via="endpoint", exit_code=proc.returncode,
+            output=output, started=t0, n_args=len(args),
+        )
 
         if proc.returncode == 0:
             log.info("workflow_generated", project_id=project_id)
@@ -439,10 +449,23 @@ async def generate_workflow(
             return {"status": "error", "output": output}
 
     except FileNotFoundError:
+        _research.workflow_generate(
+            project_id, via="endpoint", exit_code=127, output="python3 not found",
+            started=t0, n_args=len(args),
+        )
         return {"status": "error", "output": "python3 not found"}
     except asyncio.TimeoutError:
+        _research.workflow_generate(
+            project_id, via="endpoint", exit_code=None, output="timed out",
+            started=t0, n_args=len(args), timed_out=True,
+        )
         return {"status": "error", "output": f"{generator_file} timed out"}
     except Exception as e:
+        _research.workflow_generate(
+            project_id, via="endpoint", exit_code=None, output=None,
+            started=t0, n_args=len(args),
+        )
+        _research.workflow_error("generate", e, project_id=project_id)
         return {"status": "error", "output": f"Error: {e}"}
 
 
@@ -479,6 +502,9 @@ async def build_project_image(
 
     async def event_stream():
         client_gone = False
+        research_build = _research.workflow_build_begin(
+            project_id, via="endpoint", push=req.push
+        )
         try:
             async for chunk in stream_build(
                 project_id=project_id,
@@ -489,6 +515,7 @@ async def build_project_image(
                 tag=req.tag,
                 push=req.push,
             ):
+                _research.workflow_build_chunk(research_build, chunk)
                 yield chunk
         except GeneratorExit:
             # Client disconnected — skip the finally's [DONE] to avoid the
@@ -496,6 +523,9 @@ async def build_project_image(
             client_gone = True
             raise
         finally:
+            _research.workflow_build_end(
+                research_build, "disconnected" if client_gone else None
+            )
             if not client_gone:
                 yield "data: [DONE]\n\n"
 
@@ -647,6 +677,10 @@ async def plan_workflow(
         output = out
         if err:
             output += f"\nstderr:\n{err}"
+        _research.workflow_compile(
+            project_id, via="endpoint", exit_code=proc.returncode, output=output,
+            site=req.site, output_site=req.output_site,
+        )
 
         if proc.returncode == 0:
             # Capture the planned run dir so the Run action can submit it via
@@ -663,10 +697,21 @@ async def plan_workflow(
             return {"status": "error", "output": output}
 
     except FileNotFoundError:
+        _research.workflow_compile(
+            project_id, via="endpoint", exit_code=127,
+            output="pegasus-plan not found", site=req.site,
+            output_site=req.output_site,
+        )
         return {"status": "error", "output": "pegasus-plan not found"}
     except asyncio.TimeoutError:
+        _research.workflow_compile(
+            project_id, via="endpoint", exit_code=None,
+            output="pegasus-plan timed out", site=req.site,
+            output_site=req.output_site,
+        )
         return {"status": "error", "output": "pegasus-plan timed out"}
     except Exception as e:
+        _research.workflow_error("plan", e, project_id=project_id)
         return {"status": "error", "output": f"Error: {e}"}
 
 
@@ -739,6 +784,10 @@ async def submit_project(
         site=req.site,
         output_site=req.output_site,
     )
+    _research.workflow_submit(
+        project_id, result, via="endpoint", site=req.site,
+        output_site=req.output_site,
+    )
     await _notify_run_started(result)
     return {"project_id": project_id, **result}
 
@@ -760,6 +809,10 @@ async def submit(
         )
 
     result = await submit_workflow(resolved, site=site, output_site=output_site)
+    _research.workflow_submit(
+        None, result, via="submit", site=site, output_site=output_site,
+        workflow_dir=resolved,
+    )
     await _notify_run_started(result)
     return result
 
@@ -1472,6 +1525,9 @@ async def cancel_workflow_run(run_id: str) -> dict:
 
     run_dir = await _resolve_run_dir(run_id)
     result = await cancel_workflow(run_dir)
+    _research.workflow_action(
+        "X-Workflow.Cancel", run_id=run_id, status=result.get("status")
+    )
     if result.get("status") == "error":
         # Already finished or never queued is the common case, and is not a
         # server fault — report it as a failed request the UI can show verbatim.
@@ -1524,4 +1580,7 @@ async def delete_workflow(run_id: str) -> dict:
         result = {"status": "deleted"}
 
     await db.delete_workflow_run(run_id)
+    _research.workflow_action(
+        "X-Workflow.Delete", run_id=run_id, status=result.get("status")
+    )
     return {"run_id": run_id, **result}
