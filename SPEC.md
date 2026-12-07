@@ -500,7 +500,8 @@ debounce per project ── seal ─► attribution ◄────┘  pegasus_
 ### Data recorded
 
 `file_changes` (one row per path per commit): `project_id`, `commit_sha`,
-`ts` (UTC, the time the change was observed), `change_type`
+`ts` (UTC, whole seconds; the commit's time, i.e. the latest event or mtime
+among the commit's paths, shared by every row of the commit), `change_type`
 (`create|modify|rename|delete`), `path` (project-relative), `old_path`
 (renames), `actor`, `actor_source`, `session_id`, `bytes` (size after the
 change; NULL for deletes). Indexed by project+time, project+path,
@@ -580,6 +581,48 @@ directories are not recordable (git tracks files). The full list lives in
   stays in the shadow repo after the file is fixed; purge with
   `DELETE /api/history/{project_id}?confirm={project_id}`.
 
+### Research mode
+
+With `STUDIO_RESEARCH_MODE=1` **and** a recorded consent (see "Research
+data"), the tracker changes in four ways; without both it behaves exactly as
+above (a golden test, `tests/test_change_tracking_research_off_golden.py`,
+pins commit trees, messages, trailers and `file_changes` rows against v1):
+
+- **One code state per save.** The quiet window drops to
+  `STUDIO_RESEARCH_QUIET_S` (0.25 s; an explicit
+  `STUDIO_CHANGE_TRACKING_QUIET_S` still wins). When a batch seals, the bytes
+  of its files are read at once (in a thread) and the commit stages exactly
+  those bytes (`update-index --index-info`), not whatever is on disk by the
+  time the worker gets there. Queued batches of one project are not folded:
+  each is its own commit pass, in seal order. A second save of a path that is
+  still pending seals the earlier one first.
+- **Attribution waits, the snapshot does not.** Attribution (and the commit)
+  is resolved `STUDIO_RESEARCH_ATTRIBUTION_GRACE_S` (1.5 s) after the last
+  event, so the JupyterLab save hook's claim, which arrives up to ~1 s after
+  the save, is still seen. Only project- or path-scoped claim windows hold a
+  batch open; `run_command`'s all-projects window attributes but no longer
+  holds every project's saves together.
+- **Observed times are kept.** Each path keeps its own list of watcher
+  events; its file event carries the time of the last one, in milliseconds,
+  and commits get a `Studio-Observed-Ms` trailer. The commit split by actor
+  is unchanged.
+- **More is excluded.** Extra secret file patterns (`RESEARCH_GLOBS` in
+  `config.py`: `*.gpg`, `*.ppk`, `client_secret*.json`, `*secret*.json`,
+  `.vault-token`, …) are ignored, and a file whose first MiB contains a
+  private key or a cloud/API token is not staged at all (an
+  `X-Research.Redacted` event records the path only).
+
+After each commit the worker emits one event per changed path into the
+research event log (`File.Create/Edit/Delete/Rename`, with the commit as its
+code state).
+
+**`file_changes` stays.** It is the history API's index: a cache rebuilt from
+git, re-keyed on project rename and emptied on purge, and it must work with
+research mode off. The research record is a separate append-only table in a
+separate database with a different lifecycle (consent-gated, exported and
+deleted on its own). Folding one into the other would make either the cache
+undeletable or the research record mutable.
+
 ### Off switch
 
 `STUDIO_CHANGE_TRACKING=0` disables it entirely: no watcher, no git, claims
@@ -591,6 +634,267 @@ passes), `_MAX_DIFF_BYTES` (2 MiB; `/diff` returns `{diff, truncated}`),
 `_GIT_TIMEOUT_S` (30), `_POLL_S` (30), `_CLAIM_GRACE_S` (5), `_BOT_WINDOW_S`
 (120). Tracker failures are logged
 (`change_tracking_*`, `change_claim_failed`) and never reach a request.
+
+## Research data
+
+Research mode turns Studio into an instrument for studying how students work
+and how they work with AI: an append-only, time-stamped event log of what the
+participant and the AI agents did, with a snapshot of the project's code after
+every change. It builds on change tracking (the shadow repos are its code
+store) and is off by default. Code: `studio-api/services/research/`, routers
+`routers/research.py` and `routers/research_export.py`, Jupyter hook
+`docker/jupyter/studio_jupyter_research.py`. What is collected, where, and who
+can see it, for an IRB application: `docs/research-data-inventory.md`.
+
+### Architecture
+
+```
+ routers/chat.py, workflows.py, pegasus_bot.py,     change tracking worker
+ opencode.py, history.py, run_flow.py,               (after each shadow commit:
+ notification_engine.py  ── sources.py ──┐            one File.* event per path)
+                                          │                      │
+ JupyterLab kernel websocket ─► POST /api/research/ingest ──┐    │
+ (studio_jupyter_research.py)   (loopback + token)          ▼    ▼
+                                                  events.emit()  never blocks
+                                                  cap, drop secret keys,
+                                                  put_nowait (bounded queue)
+                                                          │
+                                         writer thread: consent check,
+                                         regex redaction, INSERT
+                                                          ▼
+                                    ~/.studio/research/events.db (append-only)
+                                                          │
+                       python -m services.research export │ POST /api/research/export
+                       (+ Bot Server JSONL, shadow repos) ▼ (loopback + token)
+                                    ProgSnap2-style dataset directory
+```
+
+- **The gate.** Nothing is written unless `STUDIO_RESEARCH_MODE=1` and
+  `~/.studio/research/consent.json` holds `status: granted`. Every source
+  calls `events.source_active(<source>)` first and returns when it is false,
+  so with research off no hook does any work and no file under
+  `~/.studio/research` is created.
+- **The writer.** `events.emit()` is synchronous and cheap: it caps every
+  string (64 KiB), drops secret-named keys, sanitises ids and does a
+  `put_nowait` on a bounded queue (10 000). It never raises; a full queue drops
+  the event and counts it (an `X-Research.Dropped` row is written once the
+  queue recovers). One daemon thread owns the SQLite connection: it re-checks
+  consent before each batch, runs the regex redaction (so raw text exists
+  only in memory, never on disk) and inserts. WAL, `secure_delete=ON`.
+- **Append-only.** `BEFORE UPDATE` / `BEFORE DELETE` triggers abort. The only
+  way to delete is `events.delete_participant()` / `delete_all()` (CLI
+  `delete`), which drops and re-creates the trigger inside one transaction,
+  records the deletion in a `deletions` table (counts, no content) and
+  vacuums.
+- **Ordering.** `seq` is the write order (AUTOINCREMENT, never reused);
+  `ts_ms` is when the thing *happened* (for file events, when the watcher saw
+  the last write of that save), `emitted_ms` when it was queued. File events
+  are emitted after the quiet window, the attribution grace and the commit,
+  so they are written later than the chat events around them; the export
+  orders by `(ts_ms, seq)` per participant.
+- **Notebook cells.** In research mode the Jupyter server config swaps in a
+  subclass of `ZMQChannelsWebsocketConnection` that watches `execute_request`
+  (browser → kernel) and `execute_reply` (kernel → browser) on the `shell`
+  channel, pairs them by `msg_id` (bounded, 30-minute TTL) and posts the
+  result from a daemon thread to `POST /api/research/ingest`. The endpoint
+  only accepts a loopback caller without forwarding headers presenting
+  `X-Studio-Research` (an HMAC of `STUDIO_INTERNAL_SECRET`, or the 0600
+  `~/.studio/research/.ingest-token`), the same scheme as the history claim
+  endpoint (`loopback_auth.py`). It is not loaded behind a kernel gateway.
+
+### Event types
+
+ProgSnap2 names where one fits; `X-` types otherwise. Initiator: `user` →
+`UserDirectAction`, `ai:*` → `ToolReaction`, `unknown` → `X-Unknown`.
+
+| Event type | Source | Emitted when | Key fields / payload |
+|---|---|---|---|
+| `Session.Start`, `Session.End` | system | API start (once consented) / shutdown | settings in effect |
+| `X-Research.ConsentGranted` | system | consent granted | `protocol_version` |
+| `X-Research.Dropped` | system | queue overflow or DB error recovered | `count, reason` |
+| `File.Create`, `File.Edit`, `File.Delete` | files | per path, after its shadow commit | `code_state_id` (commit), `tree_sha`, actor, `request_id`/`conversation_id` for chat tools; `first_observed_ms, n_fs_events, observed, captured, bytes`; `EditType` `GenericEdit`, or `X-Restore` with `restore_source_commit` |
+| `File.Rename` | files | git pairs a delete + create (`-M`) | `path` = old, `dest_path` = new |
+| `X-CodeState.Baseline` | files | first commit of a pre-existing project | `files` |
+| `X-Research.Redacted` | files | a secret-looking file was not staged | path only |
+| `X-Project.Rename`, `X-History.Purge`, `X-History.Restore` | files | project rename, history purge, restore | `old_project_id` / `repo, rows` / `source_commit` |
+| `X-Chat.UserMessage` | chat | a built-in chat turn starts | `content`, provider, model, agent |
+| `X-Chat.ToolCall` | chat | before the approval gate | `tool, call_id, args` (file bodies as `{len, sha256}`) |
+| `X-Chat.Approval`, `X-Chat.ToolDenied` | chat | approval decision | `decision, wait_ms` |
+| `Run.Program` (`X-ExecutionKind=chat-command`) | chat | `run_command` finished | `ExecutionResult`, `exit_code, command, duration_ms` |
+| `X-Chat.ToolResult` | chat | tool finished | `ok, result` (≤ 8 KiB), `applied_paths` |
+| `X-Chat.AssistantReply` | chat | final reply (or tool-limit reply) | `content`, tokens, `tools_used` |
+| `X-Chat.Feedback`, `X-Chat.Stop` | chat | rating / stop button | `value` |
+| `X-Chat.OpenCodeActivity` | chat | a `session/*` POST through the OpenCode proxy | method, route, hashed session id (no content: Studio never parses OpenCode payloads) |
+| `X-Workflow.Generate`, `X-Workflow.Build` | workflows | generator / image build finished | `via, exit_code, duration_ms, output_tail` |
+| `Compile` | workflows | `pegasus-plan` finished | `CompileResult`, `CompileMessageType` (failure class) |
+| `Submit`, `X-Workflow.Cancel`, `X-Workflow.Delete`, `X-Project.Delete` | workflows | the action | `run_id, status` |
+| `X-Workflow.RunStage` | workflows | one-button Run stage transitions (incl. preflight failures) | `flow_id, stage, status` |
+| `X-Workflow.StatusChange` | workflows | a run's status changes (notification engine poll) | `status, prev_status, failed_jobs` |
+| `X-Workflow.Error` | workflows | an exception in the above | `op, error_class` |
+| `Run.Program` (`X-ExecutionKind=notebook-cell`) | notebook | a cell's `execute_reply` | `ExecutionID` = msg_id, result `Success/Error/X-Aborted`, `cell_id, execution_count, notebook` (project-relative), `code`, `ename, evalue` |
+| `X-Bot.Request`, `X-Bot.Response`, `X-Bot.Feedback` | bot | PegasusAI Bot cell-toolbar relay | `request_id` (the client's), cell id/type, problem label, provider, model, latency, `response`; rating. Never the username, notebook context or outputs |
+| `X-Editor.*` | editor (off) | `POST /api/research/client-events` | whitelisted counts only |
+
+Chat and bot text is stored redacted; `STUDIO_RESEARCH_CAPTURE_TEXT=0`
+stores `{len, sha256}` instead.
+
+### Data dictionary (`events`)
+
+| Column | Meaning | ProgSnap2 at export |
+|---|---|---|
+| `seq` | write order, never reused | tie-break for `Order` |
+| `event_id` | uuid4 hex | `EventID` |
+| `schema_version` | `1` (also in `meta`) | `X-` metadata |
+| `study_id` | `STUDY_ID` | `X-StudyID` |
+| `participant_id` | `p_` + 16 hex (see Identity) | `SubjectID` (re-keyed) |
+| `session_id` | uuid4 per API process | `SessionID` |
+| `event_type` | see above | `EventType` |
+| `ts_ms` | when it happened, UTC ms | `ServerTimestamp` (+`0000`), `Order` |
+| `emitted_ms` | when it was queued | `X-EmittedTimestamp` |
+| `client_ts_ms` | browser/Jupyter clock, if given | `ClientTimestamp` |
+| `source` | files, chat, workflows, notebook, bot, editor, terminal, system | `X-Source` |
+| `initiator` | ProgSnap2 EventInitiator | `EventInitiator` |
+| `actor`, `actor_source` | change tracking's labels | `X-Actor`, `X-ActorSource`, `ToolInstances` |
+| `project_id` | project folder name (raw) | `ProjectID` (pseudonymised) |
+| `path`, `dest_path` | project-relative paths | `CodeStateSection`, `DestinationCodeStateSection` |
+| `code_state_id`, `tree_sha` | shadow commit and its tree | `CodeStateID` = `<tree[:2]>/<tree>` |
+| `parent_event_id` | e.g. ToolResult → ToolCall | `ParentEventID` |
+| `request_id`, `conversation_id` | chat turn / conversation; bot request | `X-RequestID`, `X-ConversationID` (re-keyed) |
+| `execution_id`, `execution_result` | run id and outcome | `ExecutionID`, `ExecutionResult` |
+| `edit_type`, `compile_result`, `compile_message_type` | | same names |
+| `payload` | redacted JSON | `X-Payload` |
+
+### Identity and consent
+
+- **Participant id** = `p_` + HMAC-SHA256(salt, raw)[:16 hex]. Raw =
+  `STUDY_PARTICIPANT_ID`, else `JUPYTERHUB_USER`, else `UNKNOWN`. The local
+  deployment runs every container as user `studio`, so
+  `STUDY_PARTICIPANT_ID` has to be set per container
+  (`Src_PegasusAI_Hackathon_Deployment/compose.override.yaml`). Salt =
+  `STUDY_SALT` (shared by the study, so one person's containers agree), else a
+  random 0600 file `~/.studio/research/salt`. Never derived from
+  `STUDIO_INTERNAL_SECRET`, which changes every launch. Empty env values count
+  as unset.
+- **Consent (placeholder mechanism).** `consent.json` (0600) holds
+  `{status, protocol_version, recorded_at, participant_id}` and a history of
+  changes. It is written by `python -m services.research consent
+  grant|withdraw|status` or `POST /api/research/consent {"action":
+  "grant"|"withdraw"}` (409 with research mode off). Withdrawal takes effect
+  at once (queued events are dropped). There is no environment variable that
+  stands in for consent. **Placeholders:** the consent text and how it is
+  shown, who records agreement, the IRB protocol id
+  (`<PLACEHOLDER: IRB protocol id>` until `--protocol-version` is given), the
+  study id, retention, and the dataset contact in the export README.
+
+### Redaction
+
+`redact.py`, applied on the writer thread to every string in a payload and
+again at export: PEM private-key blocks, AWS, GitHub, OpenAI/Anthropic,
+Slack and Google keys, JWTs, `Bearer …`, `password=`-style assignments,
+credentials in URLs, emails, IPv4/IPv6 → `[REDACTED]`; absolute paths under
+`$HOME` → `~`; the raw participant id and username (whole word, ≥ 3
+characters, not a stoplisted generic name such as `studio` or `jovyan`) →
+`<user>`. Keys whose words name a secret (`api_key`, `password`, `token`,
+`authorization`, …; whole words, so `input_tokens` survives) are dropped. Tool
+file bodies are always `{len, sha256}`. Code states are protected by the
+ignore rules, the research globs and the content check described under
+"Change tracking → Research mode".
+
+### Export
+
+`python -m services.research export --out DIR [--bot-jsonl [chat=|cellbutton=|feedback=]FILE …]
+[--bot-tz TZ] [--include-provenance] [--no-text] [--participant p_…] [--since/--until ISO]`,
+or the loopback-only `POST /api/research/export` (header `X-Studio-Export`,
+the 0600 `~/.studio/research/.export-token`; bot files only by basename from
+`~/.studio/research/inbox/`; output under `~/.studio/research/exports/`).
+
+- `MainTable.csv`, `DatasetMetadata.csv` (`Version` 6,
+  `IsEventOrderingConsistent` true, `EventOrderScope` Restricted by
+  `SubjectID`, `CodeStateRepresentation` Directory), `README.txt` (every `X-`
+  column and value documented; contact and IRB placeholders), `X-Export.json`
+  (counts, skipped files).
+- `CodeStates/<tree[:2]>/<tree>/…`: the project files at each code state,
+  deduplicated by tree, with the same redaction applied in place (line
+  numbers preserved). `empty` for events before any code state; `unavailable`
+  when a commit can no longer be read. Every row has a `CodeStateID`: its own,
+  or the latest earlier one of the same participant and project. Directory
+  representation rather than Git, so no commit metadata or trailer leaves.
+- **Bot Server join** (`botjoin.py`): JSONL from
+  `Src_PegasusAI_Hackathon_Deployment/inspect_mongo.py` (extended JSON parsed
+  without `bson`; collection from the CLI prefix, `_database`, or the
+  document's shape). Only documents whose `request_id` appears in this export
+  are kept. The several `chat` documents of one turn (one per LLM round) are
+  numbered `X-Round`. Naive bot timestamps are read in `--bot-tz` (UTC by
+  default). Output: `LinkTables/X-BotRequest.csv` (one row per request:
+  rounds, models, tokens, latency, feedback) and `Resources/X-BotRounds.csv`
+  (one row per document). The username, prompt, cell source, outputs and tool
+  arguments are never copied.
+- **Pseudonymisation.** SubjectID, ProjectID, request and conversation ids are
+  re-keyed with the export key (`--export-key-file`, `STUDY_EXPORT_KEY`, or a
+  0600 `~/.studio/research/export.key`), the same mapping for Studio and bot
+  rows so the join survives. ProjectID is keyed on the folder name alone, so
+  the same assignment folder matches across students.
+- **Leak scan.** Before finishing, every written text file is scanned for the
+  raw identifiers, the home path, emails and secret patterns; any hit is exit
+  code 3 (`--allow-leaks` to override).
+- **Provenance** (`provenance.py`; `--include-provenance`,
+  `python -m services.research provenance <project> <rev> <path>`, `GET
+  /api/history/{project}/provenance?rev&path`): `git blame --porcelain` over
+  the actor-split shadow commits, so each line of a file at a code state is
+  labelled with the actor (and chat request) that last wrote it. Revisions
+  must be hex and resolve to a commit (`--end-of-options`); paths are checked
+  textually and passed literally.
+
+### Limits
+
+- **Attribution is still change tracking's.** `inferred` labels are guesses
+  (see "Change tracking → Limits"); provenance inherits them.
+- **Within one sealed batch, several actors** become several commits ordered
+  by their latest event, so a user event's code state can already contain an
+  AI edit made a fraction of a second later. With 0.25 s batches this is
+  rare; `X-EmittedTimestamp` and `X-Observed` help spot it.
+- **Two saves of one path inside a project-scoped claim window** (a clone, a
+  generator run) are one code state; a second save of a path whose newer
+  bytes are already on disk when the split rule fires can fold into the later
+  save.
+- **Changes the watcher did not see** (writes from another host, while the
+  API was down) are committed by a reconcile pass with `X-Observed=false` and
+  the file's mtime.
+- **OpenCode chat content is not recorded** (by design: Studio never parses
+  OpenCode payloads). Only built-in chat turns have message, tool and reply
+  events.
+- **Notebook cells** are recorded only for kernels reached through Jupyter
+  Server's websocket (JupyterLab, the demo client); `nbconvert --execute`,
+  papermill or a kernel gateway bypass it.
+- **Redaction is pattern-based.** A name that is not the participant's own
+  identifier, typed into code or chat, is not recognised; project folder names
+  are stored raw in `events.db` and pseudonymised only at export.
+- **Not built:** editor keystroke-level events are accepted by
+  `POST /api/research/client-events` (off by default,
+  `STUDIO_RESEARCH_EDITOR_EVENTS=1`) but no client sends them yet; terminal
+  command capture (`STUDIO_RESEARCH_TERMINAL_EVENTS`) is reserved and not
+  implemented.
+- **Same-uid processes** (AI `run_command`, terminals) can read and write
+  `~/.studio/research`, including the tokens; the log is a faithful record of
+  what Studio saw, not tamper-proof evidence.
+
+### Off switches and settings
+
+| Variable | Default | Effect |
+|---|---|---|
+| `STUDIO_RESEARCH_MODE` | `0` | `1` enables the log (still needs consent) |
+| `STUDIO_CHANGE_TRACKING` | `1` | `0` also stops code states and file events |
+| `STUDIO_RESEARCH_SOURCES` | `files,chat,workflows,notebook,bot` | sources recorded |
+| `STUDIO_RESEARCH_EDITOR_EVENTS`, `STUDIO_RESEARCH_TERMINAL_EVENTS` | `0` | optional sources |
+| `STUDIO_RESEARCH_CAPTURE_TEXT` | `1` | `0`: chat/bot text as `{len, sha256}` |
+| `STUDIO_RESEARCH_QUIET_S` | `0.25` | per-save quiet window |
+| `STUDIO_RESEARCH_ATTRIBUTION_GRACE_S` | `1.5` | wait for late claims |
+| `STUDIO_RESEARCH_CAPTURE_MAX_FILES`, `_CAPTURE_MAX_BYTES` | `32`, 256 MiB | snapshot caps (beyond them: v1 disk staging) |
+| `STUDIO_RESEARCH_QUEUE_MAX`, `_MAX_FIELD_BYTES`, `_MAX_PAYLOAD_BYTES` | 10 000, 64 KiB, 256 KiB | writer bounds |
+| `STUDY_ID`, `STUDY_PARTICIPANT_ID`, `STUDY_SALT`, `STUDY_EXPORT_KEY` | – | identity (above) |
+
+Failures are logged (`research_*`, never with payload values) and never reach
+a request.
 
 ## Deployment
 
