@@ -10,6 +10,7 @@
  * trade than the half-second it takes to load on open.
  */
 
+import { statusLabel } from "@/lib/vocabulary";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "@/lib/api/client";
@@ -75,7 +76,7 @@ export function CommandPalette({
         title: p.name,
         detail:
           p.runs.length > 0
-            ? `${p.runs.length} run${p.runs.length !== 1 ? "s" : ""} · ${p.status}`
+            ? `${p.runs.length} run${p.runs.length !== 1 ? "s" : ""} · ${statusLabel(p.status)}`
             : p.status,
         group: "Analyses" as const,
         href: `/workflows?project=${encodeURIComponent(p.project_id)}`,
