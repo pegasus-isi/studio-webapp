@@ -854,9 +854,12 @@ the 0600 `~/.studio/research/.export-token`; bot files only by basename from
   AI edit made a fraction of a second later. With 0.25 s batches this is
   rare; `X-EmittedTimestamp` and `X-Observed` help spot it.
 - **Two saves of one path inside a project-scoped claim window** (a clone, a
-  generator run) are one code state; a second save of a path whose newer
-  bytes are already on disk when the split rule fires can fold into the later
-  save.
+  generator run) are one code state. Outside a window, a batch is sealed as
+  soon as any of its paths has been quiet for the quiet window, so a file
+  written continuously next to it (a log) cannot hold a save open; the cost is
+  extra snapshots of that busy file, possibly mid-write.
+- **A file change within 5 s after a chat `run_command` ends** is still
+  credited to the chat (v1's claim grace), whoever made it.
 - **Changes the watcher did not see** (writes from another host, while the
   API was down) are committed by a reconcile pass with `X-Observed=false` and
   the file's mtime.
