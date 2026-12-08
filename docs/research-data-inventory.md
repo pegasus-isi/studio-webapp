@@ -20,7 +20,9 @@ Research data is written only when **both** hold:
 Consent is currently recorded by a **placeholder mechanism**: an operator runs
 `python -m services.research consent grant --protocol-version <id>` inside the
 container, or the participant's own browser session calls
-`POST /api/research/consent`. `<PLACEHOLDER: the consent form, how it is
+`POST /api/research/consent` (a grant over HTTP is accepted only from a Studio
+page, `Sec-Fetch-Site: same-origin`, so a script or AI tool running in the
+container cannot grant on the participant's behalf). `<PLACEHOLDER: the consent form, how it is
 presented, and who records the participant's agreement>`.
 
 Withdrawal (`consent withdraw`, or `POST /api/research/consent
@@ -104,15 +106,21 @@ one per burst of saves).
 - **Redaction**, applied to every text field before it is stored and again at
   export: private-key blocks, cloud and API tokens (AWS, GitHub, OpenAI,
   Anthropic, Slack, Google, JWTs, bearer tokens), `password=`-style
-  assignments, credentials in URLs, email addresses, IP addresses, absolute
+  assignments (quoted, or unquoted when the value has a letter and a digit),
+  `--token VALUE`-style command-line flags, Studio's own secrets (study salt,
+  export key, internal and session secrets, research tokens, the OpenCode
+  password) wherever they appear, credentials in URLs, email addresses, IP addresses, absolute
   home-directory paths (replaced by `~`) and the raw participant id or
-  username (replaced by `<user>`). Fields named like secrets (`api_key`,
+  username (replaced by `<user>`, in any capitalisation, also in stored file
+  paths). Fields named like secrets (`api_key`,
   `password`, `authorization`, …) are dropped. Text fields are capped at
   64 KiB.
 - **Code states** are exported with the same redaction applied to text files
   (line structure preserved), and an export is refused (exit code 3) if a
   final scan still finds a raw identifier, the home path, an email address or a
-  secret pattern.
+  secret pattern; a refused export is left at `<out>.partial`, never at
+  `<out>`. Project folder names are replaced by their pseudonym everywhere in
+  the exported text, not only in the `ProjectID` column.
 - **Residual risks.** Redaction is pattern-based: a name typed into code, a
   chat message or a file name that is not the participant's own username is
   not recognised. Project folder names are stored as typed (they are
@@ -148,7 +156,7 @@ python3 -m services.research export --out ~/.studio/research/exports/<name> \
 Output (ProgSnap2 v6 layout): `MainTable.csv` (one row per event),
 `DatasetMetadata.csv`, `README.txt` (documents every custom column),
 `CodeStates/<id>/…` (the project files at each code state, redacted),
-optionally `LinkTables/X-BotRequest.csv` and `Resources/X-BotRounds.csv` (Bot
+optionally `LinkTables/X-Request.csv` and `Resources/X-BotRounds.csv` (Bot
 Server records joined by request id: model, tokens, latency, timestamps,
 response text; never the username, prompt, cell source or outputs) and
 `X-Provenance/` (which actor last wrote each line of the final files).

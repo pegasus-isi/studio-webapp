@@ -731,7 +731,7 @@ ProgSnap2 names where one fits; `X-` types otherwise. Initiator: `user` →
 | `X-Workflow.RunStage` | workflows | one-button Run stage transitions (incl. preflight failures) | `flow_id, stage, status` |
 | `X-Workflow.StatusChange` | workflows | a run's status changes (notification engine poll) | `status, prev_status, failed_jobs` |
 | `X-Workflow.Error` | workflows | an exception in the above | `op, error_class` |
-| `Run.Program` (`X-ExecutionKind=notebook-cell`) | notebook | a cell's `execute_reply` | `ExecutionID` = msg_id, result `Success/Error/X-Aborted`, `cell_id, execution_count, notebook` (project-relative), `code`, `ename, evalue` |
+| `Run.Program` (`X-ExecutionKind=notebook-cell`) | notebook | a cell's `execute_reply` | `ExecutionID` = msg_id, result `Success/Error/X-Aborted` (exported as `Error` + `"status": "aborted"`: ProgSnap2's enum has no extension), `cell_id, execution_count, notebook` (project-relative), `code`, `ename, evalue` |
 | `X-Bot.Request`, `X-Bot.Response`, `X-Bot.Feedback` | bot | PegasusAI Bot cell-toolbar relay | `request_id` (the client's), cell id/type, problem label, provider, model, latency, `response`; rating. Never the username, notebook context or outputs |
 | `X-Editor.*` | editor (off) | `POST /api/research/client-events` | whitelisted counts only |
 
@@ -779,7 +779,11 @@ stores `{len, sha256}` instead.
   `{status, protocol_version, recorded_at, participant_id}` and a history of
   changes. It is written by `python -m services.research consent
   grant|withdraw|status` or `POST /api/research/consent {"action":
-  "grant"|"withdraw"}` (409 with research mode off). Withdrawal takes effect
+  "grant"|"withdraw"}` (409 with research mode off). Over HTTP a grant needs
+  `Sec-Fetch-Site: same-origin`, i.e. a Studio page in the participant's
+  browser (403 otherwise): a request without `Origin` passes the
+  cross-origin check, and the AI's `run_command` must not be able to consent.
+  Withdraw is open to every caller. Withdrawal takes effect
   at once (queued events are dropped). There is no environment variable that
   stands in for consent. **Placeholders:** the consent text and how it is
   shown, who records agreement, the IRB protocol id
@@ -790,11 +794,18 @@ stores `{len, sha256}` instead.
 
 `redact.py`, applied on the writer thread to every string in a payload and
 again at export: PEM private-key blocks, AWS, GitHub, OpenAI/Anthropic,
-Slack and Google keys, JWTs, `Bearer …`, `password=`-style assignments,
-credentials in URLs, emails, IPv4/IPv6 → `[REDACTED]`; absolute paths under
-`$HOME` → `~`; the raw participant id and username (whole word, ≥ 3
-characters, not a stoplisted generic name such as `studio` or `jovyan`) →
-`<user>`. Keys whose words name a secret (`api_key`, `password`, `token`,
+Slack and Google keys, JWTs, `Bearer …`, `password=`-style assignments
+(quoted; unquoted only when the value is ≥ 6 characters with a letter and a
+digit and no code punctuation, so `input_tokens: 42` or `password = None`
+survive), `--token VALUE`-style flags, the current values (≥ 8 characters) of
+`STUDY_SALT`, `STUDY_EXPORT_KEY`, `STUDIO_INTERNAL_SECRET`,
+`STUDIO_SECRET_KEY`, `STUDIO_AUTH_TOKEN`, `JUPYTERHUB_API_TOKEN` and of the
+salt, export key, ingest/export token files and `~/.studio/opencode-password`
+(read lazily, cached 2 s), credentials in URLs, emails, IPv4/IPv6 →
+`[REDACTED]`; absolute paths under `$HOME` → `~`; the raw participant id and
+username (whole word, any case, ≥ 3 characters, not a stoplisted generic name
+such as `studio` or `jovyan`) → `<user>`, also in the stored `path` /
+`dest_path`. Keys whose words name a secret (`api_key`, `password`, `token`,
 `authorization`, …; whole words, so `input_tokens` survives) are dropped. Tool
 file bodies are always `{len, sha256}`. Code states are protected by the
 ignore rules, the research globs and the content check described under
@@ -806,12 +817,16 @@ ignore rules, the research globs and the content check described under
 [--bot-tz TZ] [--include-provenance] [--no-text] [--participant p_…] [--since/--until ISO]`,
 or the loopback-only `POST /api/research/export` (header `X-Studio-Export`,
 the 0600 `~/.studio/research/.export-token`; bot files only by basename from
-`~/.studio/research/inbox/`; output under `~/.studio/research/exports/`).
+`~/.studio/research/inbox/`; output under `~/.studio/research/exports/`, path
+returned relative to `~/.studio/research`; 404 with research mode off, before
+the token check, so no token file is created).
 
 - `MainTable.csv`, `DatasetMetadata.csv` (`Version` 6,
   `IsEventOrderingConsistent` true, `EventOrderScope` Restricted by
   `SubjectID`, `CodeStateRepresentation` Directory), `README.txt` (every `X-`
-  column and value documented; contact and IRB placeholders), `X-Export.json`
+  column and value documented; contact from `--contact-name/--contact-email`
+  or `STUDY_CONTACT_NAME/STUDY_CONTACT_EMAIL`, else placeholders and a
+  warning; IRB placeholder), `X-Export.json`
   (counts, skipped files).
 - `CodeStates/<tree[:2]>/<tree>/…`: the project files at each code state,
   deduplicated by tree, with the same redaction applied in place (line
@@ -825,7 +840,8 @@ the 0600 `~/.studio/research/.export-token`; bot files only by basename from
   document's shape). Only documents whose `request_id` appears in this export
   are kept. The several `chat` documents of one turn (one per LLM round) are
   numbered `X-Round`. Naive bot timestamps are read in `--bot-tz` (UTC by
-  default). Output: `LinkTables/X-BotRequest.csv` (one row per request:
+  default). Output: `LinkTables/X-Request.csv` (named after its key column
+  `X-RequestID` minus "ID", as ProgSnap2 names link tables; one row per request:
   rounds, models, tokens, latency, feedback) and `Resources/X-BotRounds.csv`
   (one row per document). The username, prompt, cell source, outputs and tool
   arguments are never copied.
@@ -833,10 +849,18 @@ the 0600 `~/.studio/research/.export-token`; bot files only by basename from
   re-keyed with the export key (`--export-key-file`, `STUDY_EXPORT_KEY`, or a
   0600 `~/.studio/research/export.key`), the same mapping for Studio and bot
   rows so the join survives. ProjectID is keyed on the folder name alone, so
-  the same assignment folder matches across students.
+  the same assignment folder matches across students. Every raw project name
+  in the export is replaced by its pseudonym inside payload strings too
+  (paths, tool results, run details, compile output), where it is a whole
+  name (`lab1` in `workflows/lab1/x.py`, not in `lab10` or `lab1.py`).
+  CodeStateSection and the code-state file names get the same `<user>`
+  rewrite, so a section still names a file on disk.
 - **Leak scan.** Before finishing, every written text file is scanned for the
-  raw identifiers, the home path, emails and secret patterns; any hit is exit
-  code 3 (`--allow-leaks` to override).
+  raw identifiers, the home path, emails, secret patterns and Studio's own
+  secret values; any hit is exit code 3 (`--allow-leaks` to override). The
+  export is written to `OUT.partial` and renamed to `OUT` only when the scan
+  passes (or with `--allow-leaks`), so a failed export never sits where a
+  dataset is expected.
 - **Provenance** (`provenance.py`; `--include-provenance`,
   `python -m services.research provenance <project> <rev> <path>`, `GET
   /api/history/{project}/provenance?rev&path`): `git blame --porcelain` over
@@ -880,6 +904,15 @@ the 0600 `~/.studio/research/.export-token`; bot files only by basename from
 - **Same-uid processes** (AI `run_command`, terminals) can read and write
   `~/.studio/research`, including the tokens; the log is a faithful record of
   what Studio saw, not tamper-proof evidence.
+- **Compile rows have an empty `CodeStateSection`.** Filling it with the
+  workflow path would add a captured field; left as is.
+- **Research-mode overhead on request paths.** With research mode on, the bot
+  proxy parses JSON request bodies up to 2 MiB to find the request id, and the
+  chat hooks resolve tool paths with `realpath` on the event loop. Both are
+  no-ops with research mode off.
+- **Provenance export cost** grows with files × events (one blame per text
+  file of each project's final state, bounded at 500 files and 1 MiB per
+  file), so `--include-provenance` on a long study is slow.
 
 ### Off switches and settings
 
