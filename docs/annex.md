@@ -187,7 +187,12 @@ a batch job does not, each found on a real Jetstream2 or FABRIC VM:
   `/opt/studio-annex/apptainer`, owned by root (`studio-annex` owns
   everything under `/var/lib/studio-annex`, and an administrator may run
   `apptainer` as root), links it to `/usr/bin/apptainer`, and
-  checks that the `studio-annex` user can run a container with it. Nothing
+  checks that the `studio-annex` user can run a container with it. Root
+  takes that copy from its own download of the HTCondor tarball (the node
+  is handed the same file, so it is downloaded once), never from the
+  node's cached tarball: every workflow step runs as `studio-annex` and
+  could replace that before a rerun. For the same reason the script does
+  everything else under `/var/lib/studio-annex` as `studio-annex`. Nothing
   is installed from a package repository: the only download is HTCondor's
   tarball, as for a cluster.
 - **Disk and memory.** It warns when the VM has under 5 GB free (no step

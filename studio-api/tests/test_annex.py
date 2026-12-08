@@ -343,6 +343,10 @@ def test_vm_join_script_is_valid_shell_and_keeps_its_fixes():
     # Administrators run /usr/bin/apptainer as root: its target must not be
     # writable by studio-annex, which owns everything under $D.
     assert "A=/opt/studio-annex/apptainer" in text and "chown -R root:root /opt/studio-annex" in text
+    # ...and root unpacks it from its own download, never from the user's cached
+    # tarball, which any workflow step could have replaced before a rerun.
+    assert 'tar xzf "$tarball" -C "$u" --no-same-owner --no-same-permissions' in text
+    assert 'tar xzf "$f" -C "$t"' not in text.split("as_annex 'for f in")[0]
     # Everything comes from the setup file and HTCondor's tarball, not a package repo.
     assert "install apptainer" not in text and "apt-get install" not in text
     # /etc/os-release defines NAME; a script variable of that name was clobbered.

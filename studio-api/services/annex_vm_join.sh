@@ -29,21 +29,25 @@ for f in annex.record annex.token annex-setup.sh; do
 done
 command -v systemctl >/dev/null || { echo "This script needs systemd." >&2; exit 1; }
 
+# Root never reads, writes or unpacks anything under $D that studio-annex
+# could have changed: anything that user runs (every workflow step does) can
+# leave a symlink or a doctored file there for the next run of this script.
+# Steps that touch $D run as studio-annex; root keeps its own copies.
 systemctl stop studio-annex.service 2>/dev/null || true
 id studio-annex >/dev/null 2>&1 || useradd --system --home-dir "$D" --shell /bin/bash studio-annex
-mkdir -p "$D/.condor"
+pkill -KILL -u studio-annex 2>/dev/null || true
+mkdir -p "$D"
+chown studio-annex: "$D"
+chmod 700 "$D"
+as_annex() { su studio-annex -s /bin/bash -c "$1"; }
 rm -rf "${D:?}/$ANNEX_DIR"
-cp -a "$SRC" "$D/$ANNEX_DIR"
-rm -f "$D/$ANNEX_DIR/vm-join.sh"
+tar cf - -C "$(dirname "$SRC")" --exclude "$ANNEX_DIR/vm-join.sh" "$ANNEX_DIR" | as_annex "tar xf - -C '$D'"
 
 # 1. The setup file's node exits after 300 s with nothing to run. On Slurm
 # that gives the allocation back; on a VM HTCondor exits and the VM keeps
 # billing, no longer joined. 0 turns the check off. annex-job-setup.sh copies
 # this file last into the node's configuration, so it wins.
-cat > "$D/.condor/annex_pilot_config" <<'CFG'
-STARTD_NOCLAIM_SHUTDOWN = 0
-CFG
-chown -R studio-annex: "$D"
+as_annex "mkdir -p ~/.condor && rm -f ~/.condor/annex_pilot_config && echo 'STARTD_NOCLAIM_SHUTDOWN = 0' > ~/.condor/annex_pilot_config"
 
 # Apptainer needs unprivileged user namespaces; Ubuntu 24.04 restricts them
 # through AppArmor. Unknown keys are ignored on other systems.
@@ -60,65 +64,99 @@ if ! command -v which >/dev/null; then
 fi
 command -v curl >/dev/null || { echo "curl is needed to download HTCondor; install it and run this again." >&2; exit 1; }
 
-# Download HTCondor now rather than when the service starts, so that the
-# download can be fixed before it is used.
-echo "Downloading HTCondor..."
-su studio-annex -c "cd '$D/$ANNEX_DIR' && ./annex-setup.sh annex.record" >/dev/null
+# Download HTCondor as root, into a directory only root can write, by the
+# same name and URL annex-setup.sh uses. Root unpacks Apptainer from this
+# copy (step 3), and the node is handed a copy of it so that it does not
+# download again.
+version=$(sed -n 's/^VERSION *= *//p' "$SRC/annex.record" | head -1)
+arch=$(uname -m)
+distro=$(. /etc/os-release
+  case "$ID" in
+    (rhel | centos | almalinux | rocky) echo "AlmaLinux${VERSION_ID%%.*}" ;;
+    (ubuntu) echo "Ubuntu${VERSION_ID%%.*}" ;;
+    (debian) echo "Debian${VERSION_ID%%.*}" ;;
+  esac)
+R=$(mktemp -d)
+chmod 755 "$R"
+trap 'rm -rf "$R"' EXIT
+tarball=""
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "$distro" ]; then
+  IFS=. read -r vmaj vmin _ <<<"$version"
+  series="$vmaj.$vmin"
+  [ "$vmin" = 0 ] || series="$vmaj.x"
+  file="condor-$version-${arch}_$distro-stripped.tar.gz"
+  echo "Downloading HTCondor $version..."
+  for kind in release beta; do
+    if curl -fsSL -o "$R/$file" "https://htcss-downloads.chtc.wisc.edu/tarball/$series/$version/$kind/$file"; then
+      tarball="$R/$file"
+      chmod 644 "$tarball"
+      as_annex "mkdir -p ~/.hpc-annex/binaries && cp '$tarball' ~/.hpc-annex/binaries/"
+      break
+    fi
+  done
+fi
+# annex-setup.sh finds the copy above, or downloads one itself.
+as_annex "cd '$D/$ANNEX_DIR' && ./annex-setup.sh annex.record" >/dev/null
 
+# 2. HTCondor's Ubuntu and Debian tarballs (25.15) put helper daemons in
+# usr/libexec/condor/ with RPATH $ORIGIN/../lib, that is usr/libexec/lib,
+# which does not exist: condor_shared_port exits 127 and the node never
+# joins. The EL tarballs are laid out so that it resolves. The node unpacks
+# its cached tarball every time it starts, so that tarball is fixed, by
+# studio-annex, since it is that user's file.
+as_annex 'for f in ~/.hpc-annex/binaries/condor-*.tar.gz; do
+  [ -f "$f" ] || continue
+  t=$(mktemp -d); tar xzf "$f" -C "$t"; top=$(ls "$t")
+  if [ -d "$t/$top/usr/libexec/condor" ] && [ ! -e "$t/$top/usr/libexec/lib" ]; then
+    ln -s ../lib "$t/$top/usr/libexec/lib"
+    tar czf "$f.new" -C "$t" "$top" && mv "$f.new" "$f"
+    echo "Fixed the library path in $(basename "$f")."
+  fi
+  rm -rf "$t"
+done'
+
+# 3. Pegasus starts a step's container itself, with `which apptainer`
+# (falling back to PATH=/usr/bin:/bin), and fails with "Unable to find
+# apptainer or singularity executable" when there is none. The node's own
+# Apptainer comes inside HTCondor's tarball, where only HTCondor looks, so
+# the slot says HasSingularity while every container step fails. Unpack that
+# copy, from root's own download, into $A and link it into /usr/bin; nothing
+# is installed from a package repository. A VM's own Apptainer is left alone.
+# $A is outside $D and owned by root: administrators run /usr/bin/apptainer
+# as root, so studio-annex must not be able to change what it runs.
+A=/opt/studio-annex/apptainer
 has_apptainer() {
   PATH=/usr/bin:/bin:/usr/local/bin command -v apptainer >/dev/null ||
     PATH=/usr/bin:/bin:/usr/local/bin command -v singularity >/dev/null
 }
-# Root-owned, outside $D: studio-annex owns $D and could replace anything
-# under it, and /usr/bin/apptainer is also run by administrators, as root.
-A=/opt/studio-annex/apptainer
 # Our own link from an earlier run would dangle once its target is removed
 # ($D/apptainer was an earlier, user-writable location: drop it).
 case "$(readlink /usr/bin/apptainer 2>/dev/null)" in
   "$A/usr/libexec/apptainer" | "$D/apptainer/usr/libexec/apptainer") rm -f /usr/bin/apptainer ;;
 esac
 rm -rf "${D:?}/apptainer" "${A:?}"
-for f in "$D"/.hpc-annex/binaries/condor-*.tar.gz; do
-  [ -f "$f" ] || continue
-  t=$(mktemp -d)
-  tar xzf "$f" -C "$t"
-  top=$(ls "$t")
-  # 2. HTCondor's Ubuntu and Debian tarballs (25.15) put helper daemons in
-  # usr/libexec/condor/ with RPATH $ORIGIN/../lib, that is usr/libexec/lib,
-  # which does not exist: condor_shared_port exits 127 and the node never
-  # joins. The EL tarballs are laid out so that it resolves. The node unpacks
-  # this cached tarball every time it starts, so the tarball itself is fixed.
-  if [ -d "$t/$top/usr/libexec/condor" ] && [ ! -e "$t/$top/usr/libexec/lib" ]; then
-    ln -s ../lib "$t/$top/usr/libexec/lib"
-    tar czf "$f.new" -C "$t" "$top" && mv "$f.new" "$f"
-    chown studio-annex: "$f"
-    echo "Fixed the library path in $(basename "$f")."
-  fi
-  # 3. Pegasus starts a step's container itself, with `which apptainer`
-  # (falling back to PATH=/usr/bin:/bin), and fails with "Unable to find
-  # apptainer or singularity executable" when there is none. The node's own
-  # Apptainer comes inside this tarball, where only HTCondor looks, so the
-  # slot says HasSingularity while every container step fails. Unpack that
-  # copy into $A, owned by root, and link it into /usr/bin; nothing is
-  # installed from a package repository. A VM's own Apptainer is left alone.
-  arch=$(uname -m)
-  if ! has_apptainer && [ -x "$t/$top/usr/libexec/apptainer" ] && [ -d "$t/$top/usr/$arch" ]; then
+if ! has_apptainer && [ -n "$tarball" ]; then
+  u=$(mktemp -d)
+  tar xzf "$tarball" -C "$u" --no-same-owner --no-same-permissions --wildcards \
+    '*/usr/libexec/apptainer' "*/usr/$arch" '*/usr/libexec/condor/exit_37.sif' 2>/dev/null || true
+  top=$(ls "$u" | head -1)
+  if [ -n "$top" ] && [ -x "$u/$top/usr/libexec/apptainer" ] && [ -d "$u/$top/usr/$arch" ]; then
     mkdir -p "$A/usr/libexec"
-    cp -a "$t/$top/usr/libexec/apptainer" "$A/usr/libexec/"
-    cp -a "$t/$top/usr/$arch" "$A/usr/"
-    cp -a "$t/$top/usr/libexec/condor/exit_37.sif" "$A/" 2>/dev/null || true
+    cp -a "$u/$top/usr/libexec/apptainer" "$A/usr/libexec/"
+    cp -a "$u/$top/usr/$arch" "$A/usr/"
+    cp -a "$u/$top/usr/libexec/condor/exit_37.sif" "$A/" 2>/dev/null || true
     chown -R root:root /opt/studio-annex
     chmod -R go-w /opt/studio-annex
     ln -sfn "$A/usr/libexec/apptainer" /usr/bin/apptainer
     echo "Linked HTCondor's Apptainer to /usr/bin/apptainer."
   fi
-  rm -rf "$t"
-done
+  rm -rf "$u"
+fi
 # Check that a step could start a container, as the user steps run as.
 if has_apptainer; then
   if [ -f "$A/exit_37.sif" ]; then
     rc=0
-    su studio-annex -c "cd '$D' && apptainer exec --contain --ipc --cleanenv '$A/exit_37.sif' /exit_37" >/dev/null 2>&1 || rc=$?
+    as_annex "cd ~ && apptainer exec --contain --ipc --cleanenv '$A/exit_37.sif' /exit_37" >/dev/null 2>&1 || rc=$?
     if [ "$rc" != 37 ]; then
       echo "WARNING: Apptainer cannot run a container here (exit $rc), so container steps"
       echo "         will fail. Check: sudo -u studio-annex apptainer exec $A/exit_37.sif /exit_37"
