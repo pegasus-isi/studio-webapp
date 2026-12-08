@@ -56,6 +56,13 @@ const ICON = {
       <path d="M4 4h7v16H4zM13 4h7v16h-7z" />
     </>
   ),
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
   compute: (
     <>
       <rect x="3" y="4" width="18" height="7" rx="1.6" />
@@ -128,6 +135,10 @@ const PRIMARY_NAV: NavItem[] = [
   // halves of one task (#241, Phase 2).
   { href: "/data", label: "Data", icon: "data", tour: "nav-data" },
   { href: "/marketplace", label: "Examples", icon: "examples", tour: "nav-examples" },
+  // Every change to your project files and who made it, you or the assistant,
+  // with a way back. Its own place because "what did the AI just do to my
+  // file" is asked about all projects, not from inside one.
+  { href: "/history", label: "History", icon: "history", tour: "nav-history" },
   // Where your work runs and whether there is room: since #468 it also holds
   // the cluster catalog and allocation, which a user has to be able to find,
   // so it is no longer behind "More".
