@@ -512,6 +512,9 @@ _DAGMAN_OUT_TAIL_BYTES = 64 * 1024
 # appends a fresh session that opens with the STARTING UP banner.
 _DAGMAN_EXITING_RE = re.compile(r"EXITING WITH STATUS\s+(-?\d+)")
 _DAGMAN_STARTUP_MARKER = "STARTING UP"
+# What DAGMan prints for a DAG taken out of the queue, in its exit summary:
+# "DAG status: 4 (DAG_STATUS_RM)".
+_DAG_STATUS_RM_RE = re.compile(r"DAG status:\s*4\b")
 
 
 # The DAGMan job's own HTCondor event log (`log =` in *.dag.condor.sub). Event
@@ -563,7 +566,9 @@ def dagman_job_log_status(run_dir: str) -> str | None:
         return None
     code = last.group(1)
     if code == "009":
-        return "failed"
+        # Taken out of the queue (condor_rm, pegasus-remove, Studio's Remove
+        # from Queue): the user stopped it, nothing failed (#687).
+        return "removed"
     if code == "005":
         # "(1) Normal termination (return value 0)"; a signal has no return
         # value and is a failure.
@@ -610,6 +615,7 @@ def dagman_exit_status(run_dir: str) -> str | None:
         return dagman_job_log_status(run_dir)
 
     exit_code: int | None = None
+    removed = False
     for line in tail.splitlines():
         m = _DAGMAN_EXITING_RE.search(line)
         if m:
@@ -617,15 +623,43 @@ def dagman_exit_status(run_dir: str) -> str | None:
                 exit_code = int(m.group(1))
             except ValueError:
                 continue
-        elif _DAGMAN_STARTUP_MARKER in line and exit_code is not None:
+        elif _DAGMAN_STARTUP_MARKER in line:
             # A session started after the last recorded exit — live again.
+            # Whatever the earlier session said about removal is its own.
             exit_code = None
+            removed = False
+        elif _DAG_STATUS_RM_RE.search(line):
+            removed = True
 
     if exit_code is None:
         return dagman_job_log_status(run_dir)
     # A clean exit (0) normally also wrote workflow_end/DAGMAN_FINISHED, so in
     # practice this path converts zombies to "failed"; handle 0 anyway.
-    return "succeeded" if exit_code == 0 else "failed"
+    if exit_code == 0:
+        return "succeeded"
+    return "removed" if removed else "failed"
+
+
+def was_removed(run_dir: str) -> bool:
+    """Whether the run ended because someone took it out of the queue (#687).
+
+    The run's own records cannot say so. monitord writes WORKFLOW_TERMINATED
+    with status 2 for a removed DAG, and the same for a DAGMan the schedd
+    killed and restarted, so on the stampede DB and jobstate.log alone a
+    removed run reads "failed": the failure badge, the failure notification,
+    and the Steps tab, for a run nobody thinks went wrong. DAGMan's files do
+    say so: its last session in dagman.out reports ``DAG status: 4
+    (DAG_STATUS_RM)``, and the schedd's last event for the DAGMan job is 009
+    (aborted). The same two tail reads as the zombie check, no condor query.
+    """
+    return dagman_exit_status(run_dir) == "removed"
+
+
+def settle_removed(status: str, run_dir: str) -> str:
+    """"removed" for a run that read "failed" only because it was removed."""
+    if status == "failed" and was_removed(run_dir):
+        return "removed"
+    return status
 
 
 def _pegasus_status(run_dir: str) -> str | None:
@@ -664,6 +698,9 @@ def get_run_status(run_dir: str) -> str:
       3. pegasus-status — authoritative live state for submitted-but-unfinished
          runs (also detects "not submitted").
       4. On-disk shape: planned-but-not-submitted vs in-planning.
+
+    A "failed" from any of them becomes "removed" when DAGMan's own files say
+    the run was taken out of the queue (was_removed, #687).
     """
     events = read_events(run_dir)
     if events:
@@ -676,13 +713,13 @@ def get_run_status(run_dir: str) -> str:
             terminal = dagman_exit_status(run_dir)
             if terminal:
                 return terminal
-        return status
+        return settle_removed(status, run_dir)
 
     # Terminal status from jobstate.log is fast and definitive — trust it and
     # skip the (slower, condor-querying) pegasus-status call.
     terminal = _jobstate_terminal_status(run_dir)
     if terminal in ("succeeded", "failed"):
-        return terminal
+        return settle_removed(terminal, run_dir)
 
     # Submitted but not terminal (jobstate says running, or a submitted DAG with
     # no jobstate yet): ask pegasus-status for the authoritative live state.
@@ -692,7 +729,7 @@ def get_run_status(run_dir: str) -> str:
     if submitted:
         live = _pegasus_status(run_dir)
         if live:
-            return live
+            return settle_removed(live, run_dir)
         return "running"
 
     # Not submitted: a planned run has the DAGMan submit file but never ran.

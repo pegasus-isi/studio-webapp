@@ -101,7 +101,7 @@ _FRESH_FIRST_SIGHTING = timedelta(hours=1)
 _MAX_SESSIONS_TRACKED = 100
 _COMMENT_MAX = 2000
 
-_TERMINAL = {"succeeded", "failed", "cancelled"}
+_TERMINAL = {"succeeded", "failed", "cancelled", "removed"}
 #: Statuses that say nothing about whether a run moved — a status read that
 #: failed must not look like a rescue re-run of a failed dir.
 _UNINFORMATIVE = {"", "unknown", None}

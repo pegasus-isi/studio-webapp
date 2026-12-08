@@ -174,6 +174,13 @@ JOB_STATUSES = (
     "pending", "queued", "held", "running", "succeeded", "failed", "unfinished",
 )
 
+#: Run statuses that say the run is over. ``removed`` is a run taken out of
+#: the queue (#687): the readers here never produce it, since monitord records
+#: a removal as a failure, but workflow_scanner.settle_removed() turns that
+#: "failed" into it, and everything that asks "has this run ended?" must
+#: count it.
+RUN_ENDED = frozenset({"succeeded", "failed", "removed"})
+
 #: The statuses only a run that is still going can have.
 _LIVE = frozenset({"pending", "queued", "held", "running"})
 
@@ -205,7 +212,7 @@ def _ended(status: str) -> bool:
     has no workflow_end event from the stampede reader, reads "running" and
     keeps its live labels.
     """
-    return status in ("succeeded", "failed")
+    return status in RUN_ENDED
 
 
 def _settle(job_list: list[dict[str, Any]]) -> None:

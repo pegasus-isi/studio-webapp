@@ -34,11 +34,13 @@ log = structlog.get_logger()
 _POLL_INTERVAL = 10
 
 # Terminal statuses — once a run reaches one of these we stop re-notifying.
-_TERMINAL = {"succeeded", "failed"}
+_TERMINAL = {"succeeded", "failed", "removed"}
 
 _SEVERITY_FOR_STATUS = {
     "succeeded": "success",
     "failed": "error",
+    # Someone took the run out of the queue; nothing went wrong (#687).
+    "removed": "info",
     "running": "info",
     "planning": "info",
     "planned": "info",
@@ -247,6 +249,10 @@ class NotificationEngine:
                 # about it (it finished while the engine was down, or completed
                 # within one poll interval), emit the state notification now.
                 # notification_exists keeps this idempotent across restarts.
+                # Not "removed": a run seen for the first time already removed
+                # was stopped by its own user, who needs no news of it, and
+                # until #687 every such run had been notified as failed, so
+                # each would otherwise alert again under a new key.
                 if status in ("succeeded", "failed"):
                     await self._notify_terminal_if_new(
                         run_id, label, status, failed, total
@@ -371,6 +377,9 @@ class NotificationEngine:
                     if failed
                     else "The workflow ended in a failed state."
                 )
+            elif status == "removed":
+                title = f"Workflow “{label}” was removed from the queue"
+                body = "It stopped before it finished. Nothing failed."
             else:
                 title = f"Workflow “{label}” is now {status}"
                 body = None

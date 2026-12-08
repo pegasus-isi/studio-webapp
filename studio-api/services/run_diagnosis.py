@@ -30,6 +30,8 @@ from typing import Any
 
 import structlog
 
+from services.event_reader import RUN_ENDED
+
 log = structlog.get_logger()
 
 # Pattern → (cause, action). Ordered; first match wins, so specific before
@@ -343,7 +345,7 @@ def diagnose_holds(held_reasons: list[str]) -> list[dict[str, Any]]:
 
 # Statuses after which nothing still in the queue can be holding the run; the
 # same line the readers draw when they relabel a finished run's steps.
-_ENDED_STATUSES = ("succeeded", "failed")
+_ENDED_STATUSES = RUN_ENDED
 
 
 def held_reasons_for_run(

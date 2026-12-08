@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EXECUTION_SITES, siteChoices } from "./vocabulary";
+import { EXECUTION_SITES, siteChoices, statusLabel, statusNeedsAttention } from "./vocabulary";
 
 describe("siteChoices", () => {
   it("falls back to the fixed pair on a backend without site discovery", () => {
@@ -105,5 +105,12 @@ describe("siteChoices", () => {
       { name: "mysite", style: null, source: "project" },
     ]);
     expect(choice).toMatchObject({ value: "mysite", label: "mysite" });
+  });
+});
+
+describe("a removed run (#687)", () => {
+  it("reads Removed, like the button that removed it, and asks for nothing", () => {
+    expect(statusLabel("removed")).toBe("Removed");
+    expect(statusNeedsAttention("removed")).toBe(false);
   });
 });
