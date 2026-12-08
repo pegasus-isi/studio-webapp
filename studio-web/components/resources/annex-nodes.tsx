@@ -18,11 +18,14 @@
  * *free* of the total; names carried OpenStack's ".novalocal"; and the OS
  * said "Rocky9" for an AlmaLinux VM, because HTCondor names every EL9 that
  * way. So each node is now one sentence of sizes, with what it is doing in
- * words, and the exact name, address and system are under "Details", a
- * <details> disclosure (a title tooltip reaches no keyboard or touch user).
+ * words, and the exact name, address and system are shown when it is
+ * expanded (a title tooltip reaches no keyboard or touch user). Each node is
+ * a <details>, collapsed by default, so three nodes stay three lines (#717);
+ * a node with a warning says so while collapsed.
  */
 
 import type { AnnexNode } from "@/lib/api/client";
+import { AlertTriangle, ChevronRight } from "lucide-react";
 import { formatDuration } from "@/lib/utils";
 
 /** What one of Studio's workflow steps asks for (`request_disk`). */
@@ -36,7 +39,7 @@ function shortName(name: string): string {
   return bare.split(".")[0] || name;
 }
 
-function gb(mb: number): string {
+export function gb(mb: number): string {
   if (mb <= 0) return "0 GB";
   const g = mb / 1024;
   return `${g < 10 ? g.toFixed(1) : Math.round(g)} GB`;
@@ -110,29 +113,43 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
     <ul className="mt-3 divide-y divide-line/60 border-t border-line text-xs">
       {nodes.map((n) => {
         const up = n.started_at ? formatDuration(Math.max(0, now - n.started_at)) : null;
+        const ns = notes(n);
+        const warnings = ns.filter((x) => x.warn).length;
         return (
-          <li key={n.name} className="py-2 sm:grid sm:grid-cols-[9rem_1fr] sm:gap-3">
-            <div className="truncate font-medium text-fg">{shortName(n.name)}</div>
-            <div>
-              <p className="text-fgmuted">
-                <span className={n.steps > 0 ? "font-medium text-fg" : undefined}>{doing(n)}</span>
-                {" · "}
-                {sizes(n)}
-                {up && ` · up ${up}`}
-              </p>
-              {notes(n).map((x) => (
-                <p
-                  key={x.text}
-                  className={x.warn ? "mt-0.5 text-amber-700 dark:text-amber-400" : "mt-0.5 text-fgsubtle"}
-                >
-                  {x.text}
-                </p>
-              ))}
-              {/* A disclosure, not a title tooltip: a tooltip never reaches
-                  keyboard or touch users. */}
-              <details className="mt-0.5">
-                <summary className="cursor-pointer text-fgsubtle hover:text-fg">Details</summary>
-                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-fgmuted">
+          <li key={n.name}>
+            {/* Collapsed by default: one line per node says which it is and
+                what it is doing; sizes, notes and the exact identity are a
+                click (or Enter) away. A warning still shows when collapsed. */}
+            <details className="group">
+              <summary className="flex cursor-pointer list-none items-center gap-2 py-2 hover:text-fg [&::-webkit-details-marker]:hidden">
+                <ChevronRight
+                  size={14}
+                  aria-hidden="true"
+                  className="shrink-0 text-fgsubtle transition-transform group-open:rotate-90"
+                />
+                <span className="w-32 shrink-0 truncate font-medium text-fg">{shortName(n.name)}</span>
+                <span className="min-w-0 truncate text-fgmuted">
+                  <span className={n.steps > 0 ? "font-medium text-fg" : undefined}>{doing(n)}</span>
+                  {up && ` · up ${up}`}
+                </span>
+                {warnings > 0 && (
+                  <span className="ml-auto flex shrink-0 items-center gap-1 text-amber-700 dark:text-amber-400">
+                    <AlertTriangle size={13} aria-hidden="true" />
+                    {warnings === 1 ? "1 warning" : `${warnings} warnings`}
+                  </span>
+                )}
+              </summary>
+              <div className="pb-2 pl-[22px]">
+                <p className="text-fgmuted">{sizes(n)}</p>
+                {ns.map((x) => (
+                  <p
+                    key={x.text}
+                    className={x.warn ? "mt-0.5 text-amber-700 dark:text-amber-400" : "mt-0.5 text-fgsubtle"}
+                  >
+                    {x.text}
+                  </p>
+                ))}
+                <dl className="mt-1.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-fgmuted">
                   {details(n).map(([k, v]) => (
                     <div key={k} className="contents">
                       <dt className="text-fgsubtle">{k}</dt>
@@ -140,8 +157,8 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
                     </div>
                   ))}
                 </dl>
-              </details>
-            </div>
+              </div>
+            </details>
           </li>
         );
       })}
