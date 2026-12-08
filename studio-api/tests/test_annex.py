@@ -338,6 +338,17 @@ def test_vm_join_script_is_valid_shell_and_keeps_its_fixes():
     assert "STARTD_NOCLAIM_SHUTDOWN = 0" in text  # idle node exits, VM keeps billing
     assert 'ln -s ../lib "$t/$top/usr/libexec/lib"' in text  # Ubuntu tarball RPATH
     assert "Restart=on-failure" in text  # a clean condor_off stays down
+    # Pegasus finds apptainer with `which`; the node's copy was only HTCondor's (#707).
+    assert 'ln -sfn "$A/usr/libexec/apptainer" /usr/bin/apptainer' in text
+    # Administrators run /usr/bin/apptainer as root: its target must not be
+    # writable by studio-annex, which owns everything under $D.
+    assert "A=/opt/studio-annex/apptainer" in text and "chown -R root:root /opt/studio-annex" in text
+    # ...and root unpacks it from its own download, never from the user's cached
+    # tarball, which any workflow step could have replaced before a rerun.
+    assert 'tar xzf "$tarball" -C "$u" --no-same-owner --no-same-permissions' in text
+    assert 'tar xzf "$f" -C "$t"' not in text.split("as_annex 'for f in")[0]
+    # Everything comes from the setup file and HTCondor's tarball, not a package repo.
+    assert "install apptainer" not in text and "apt-get install" not in text
     # /etc/os-release defines NAME; a script variable of that name was clobbered.
     assert "$NAME" not in text and "${NAME}" not in text
 

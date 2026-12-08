@@ -163,7 +163,7 @@ The tab is a three-step checklist:
 `vm-join.sh` installs the files under `/var/lib/studio-annex`, downloads
 HTCondor, and runs the node as the `studio-annex` systemd service under an
 unprivileged `studio-annex` user. It also fixes three things a VM needs that
-a batch job does not, each found on a real Jetstream2 VM:
+a batch job does not, each found on a real Jetstream2 or FABRIC VM:
 
 - **Idle exit.** The setup file's node leaves after 5 idle minutes. On Slurm
   that gives the allocation back; on a VM HTCondor exits and the VM keeps
@@ -176,6 +176,25 @@ a batch job does not, each found on a real Jetstream2 VM:
   node never joins. `vm-join.sh` adds a `usr/libexec/lib -> ../lib` link
   inside the downloaded tarball. The EL builds (Rocky, AlmaLinux) do not
   need it.
+- **Apptainer for container steps.** Pegasus starts a step's container
+  itself, finding `apptainer` with `which` (with `PATH=/usr/bin:/bin` when
+  the job has none). The node's own Apptainer comes inside HTCondor's
+  tarball, where only HTCondor looks, so the slot advertised
+  `HasSingularity` while every container step failed with "Unable to find
+  apptainer or singularity executable" (#707; the quickstart has no
+  container, which is why the first test passed). When the VM has no
+  Apptainer of its own, `vm-join.sh` unpacks that copy into
+  `/opt/studio-annex/apptainer`, owned by root (`studio-annex` owns
+  everything under `/var/lib/studio-annex`, and an administrator may run
+  `apptainer` as root), links it to `/usr/bin/apptainer`, and
+  checks that the `studio-annex` user can run a container with it. Root
+  takes that copy from its own download of the HTCondor tarball (the node
+  is handed the same file, so it is downloaded once), never from the
+  node's cached tarball: every workflow step runs as `studio-annex` and
+  could replace that before a rerun. For the same reason the script does
+  everything else under `/var/lib/studio-annex` as `studio-annex`. Nothing
+  is installed from a package repository: the only download is HTCondor's
+  tarball, as for a cluster.
 - **Disk and memory.** It warns when the VM has under 5 GB free (no step
   fits) or under 4 GB of memory, and notes when under 10 GB means one step
   at a time. A node measures its disk when it starts, so after freeing
@@ -186,7 +205,8 @@ restricts them) and installs `which` on minimal EL images. Running it again
 reinstalls cleanly.
 
 Tested: Ubuntu 24.04 on Jetstream2 (the quickstart ran with its steps on the
-VM) and AlmaLinux 9 in a container. The VM's node shows on the same status
+VM), AlmaLinux 9 on FABRIC, and the Apptainer link on AlmaLinux 9 and
+Ubuntu 24.04 containers. The VM's node shows on the same status
 card as cluster nodes. To finish, delete or shelve the VM, which also stops
 it using your allocation, or run `sudo systemctl disable --now studio-annex`
 on it.

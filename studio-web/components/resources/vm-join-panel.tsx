@@ -10,8 +10,8 @@
  * run it. The VM version of the file adds vm-join.sh, which installs it as a
  * systemd service and fixes what a VM needs that a batch job does not (an
  * idle node exits while the VM keeps billing; HTCondor's Ubuntu tarballs
- * cannot find their own libraries). Each was a failure on a real Jetstream2
- * VM before it was fixed.
+ * cannot find their own libraries; Pegasus cannot find the node's Apptainer).
+ * Each was a failure on a real Jetstream2 or FABRIC VM before it was fixed.
  *
  * Studio does not create the VM (yet): the user makes it in their
  * provider's dashboard and copies the file over, as with a cluster. The
@@ -87,7 +87,8 @@ export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
                 bigger root disk or flavor.
               </li>
               <li>
-                Tested on Ubuntu 24.04 (Jetstream2) and AlmaLinux 9. On FABRIC, use a site with
+                Tested on Ubuntu 24.04 (Jetstream2) and AlmaLinux 9 (FABRIC). Nothing needs to be
+                installed first. On FABRIC, use a site with
                 IPv4 or add FABNetv4Ext: Studio&apos;s access point has no IPv6 address.
               </li>
             </ul>
@@ -155,8 +156,10 @@ export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
             </p>
             <Cmd>{joinCmd}</Cmd>
             <p className={`mt-1 ${HINT}`}>
-              It installs HTCondor under <code className="font-mono">/var/lib/studio-annex</code> and
-              runs it as the <code className="font-mono">studio-annex</code> service. The node appears
+              It installs HTCondor under <code className="font-mono">/var/lib/studio-annex</code> (and
+              the Apptainer that comes with it, for container steps, under{" "}
+              <code className="font-mono">/opt/studio-annex</code>) and runs it as the{" "}
+              <code className="font-mono">studio-annex</code> service. The node appears
               within a minute or two, rejoins after a reboot, and does not leave when idle. Watch it
               with <code className="font-mono">sudo journalctl -u studio-annex -f</code>.
             </p>
