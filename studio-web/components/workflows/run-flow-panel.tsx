@@ -27,6 +27,7 @@ import { apiUrl } from "@/lib/urls";
 import { siteChoices, type SiteChoice } from "@/lib/vocabulary";
 import { GlossaryTerm } from "@/components/ui/glossary-term";
 import { AppLink } from "@/components/layout/app-link";
+import { useWorkflowStore } from "@/lib/stores/workflow-store";
 import { cn } from "@/lib/utils";
 import {
   ParamField,
@@ -231,6 +232,19 @@ export function RunFlowPanel({
   embedded = false,
 }: Props) {
   const [flow, setFlow] = useState<RunFlowSnapshot | null>(null);
+  const selectWorkflow = useWorkflowStore((s) => s.selectWorkflow);
+  // The server sends epoch seconds; format in the browser's own timezone
+  // (the server's local time would be wrong for anyone elsewhere).
+  const submittedAt = useMemo(
+    () =>
+      typeof flow?.submitted_at === "number"
+        ? new Date(flow.submitted_at * 1000).toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : null,
+    [flow?.submitted_at]
+  );
   const provisioning = useProvisioningStatus().data;
   const hosted = provisioning?.deployment === "hosted";
   const annexName = provisioning?.annex?.name ?? "";
@@ -576,6 +590,11 @@ export function RunFlowPanel({
                 state: parsed.state as RunFlowSnapshot["state"],
                 failure: (parsed.failure ?? null) as RunFlowSnapshot["failure"],
                 run_dir: String(parsed.run_dir ?? prev.run_dir ?? ""),
+                run_id: String(parsed.run_id ?? prev.run_id ?? ""),
+                submitted_at:
+                  typeof parsed.submitted_at === "number"
+                    ? parsed.submitted_at
+                    : (prev.submitted_at ?? null),
                 active: false,
               }
             : prev
@@ -997,8 +1016,12 @@ export function RunFlowPanel({
       {flow?.stages?.length ? (
         <section className="rounded-xl border border-line bg-surface p-5">
           <h3 className="text-base font-semibold text-fg">
+            {/* "succeeded" means the run was accepted, not that it is still
+                going: this flow is replayed on every reattach for an hour
+                after it ended, by which time the run may have failed (#694).
+                Say what happened and when, and link to the run's own status. */}
             {flow.state === "succeeded"
-              ? "Your analysis is running"
+              ? "Sent to run"
               : flow.state === "failed"
                 ? "Your run didn't start"
                 : "Getting your analysis ready"}
@@ -1032,13 +1055,45 @@ export function RunFlowPanel({
                   </span>
                   {stage.detail && (
                     <span className="block text-xs text-fgmuted">
-                      {stage.detail}
+                      {stage.key === "submit" &&
+                      stage.status === "done" &&
+                      submittedAt
+                        ? `Started at ${submittedAt}`
+                        : stage.detail}
                     </span>
                   )}
                 </span>
               </li>
             ))}
           </ol>
+
+          {flow.state === "succeeded" && flow.run_id && (
+            <p className="mt-3 text-sm">
+              <AppLink
+                href={`/workflows?run=${encodeURIComponent(flow.run_id)}`}
+                onClick={(e) => {
+                  // The panel already lives on /workflows, where `?run=` is
+                  // read only on mount, so a same-page push would change the
+                  // URL and show nothing new. Select the run directly; the
+                  // href still serves new-tab and copy-link.
+                  if (
+                    e.button !== 0 ||
+                    e.metaKey ||
+                    e.ctrlKey ||
+                    e.shiftKey ||
+                    e.altKey
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  selectWorkflow(flow.run_id ?? null);
+                }}
+                className="font-medium text-pegasus-600 underline-offset-2 hover:underline dark:text-pegasus-300"
+              >
+                See how the run is going
+              </AppLink>
+            </p>
+          )}
 
           {flow.failure && (
             <div className="mt-4 rounded-xl border border-red-300 bg-red-50 p-4 dark:border-rose-500/40 dark:bg-rose-500/10">

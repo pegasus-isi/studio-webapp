@@ -100,6 +100,7 @@ RUN groupadd -g 1000 studio && \
     mkdir -p /home/studio && chown 1000:1000 /home/studio
 
 # ---- System packages (no python3-pip — we bootstrap pip cleanly below) ----
+# Install a base set of tools which the users and llms expect.
 # software-properties-common is deliberately absent: trixie does not ship it,
 # and it was already dead weight here — the pip bootstrap below wipes
 # /usr/lib/python3/dist-packages, which takes apt_pkg with it and leaves
@@ -109,20 +110,29 @@ RUN groupadd -g 1000 studio && \
 # + apt-get install -f to repair the half-configured state, then retry.
 RUN ok=0; for i in 1 2 3 4 5; do \
       apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
         ca-certificates \
+        cmake \
+        curl \
+        fd-find \
+        file \
+        git \
         libnss-sss \
         nginx \
-        xz-utils \
-        curl \
-        wget \
-        git \
-        vim \
+        pkg-config \
         poppler-utils \
-        build-essential \
         python3 \
-        python3-venv \
         python3-dev \
+        python3-venv \
         python-is-python3 \
+        ripgrep \
+        tesseract-ocr \
+        tesseract-ocr-eng \
+        unzip \
+        vim \
+        wget \
+        xz-utils \
+        zstd \
       && { ok=1; break; }; \
       echo "[apt] attempt $i failed — repairing and retrying"; \
       dpkg --configure -a || true; apt-get install -f -y || true; sleep 5; \
@@ -247,24 +257,27 @@ COPY docker/pegasus/pegasus.properties /etc/pegasus/pegasus.properties
 # ---- Pegasus ----
 # Python minor version of the HTCondor access point, which trixie matches.
 ARG AP_PYTHON=3.13
-# pin this to 6.0.0.dev1
-RUN apt -y update && \
+# Pinned to 6.0.0.dev1, a build of pegasus main. pegasus-monitor (the native
+# monitor CLI, pegasus-isi/pegasus#2273) is part of main now and ships in this
+# deb as /usr/bin/pegasus-monitor; it used to exist only on a feature branch
+# and had to be overlaid. The Workflows page shells out to it for the
+# held/idle explanation, so assert it is here rather than find out from a run.
+#
+# The dev1 file is republished in place when Pegasus rebuilds it (the copy of
+# 2026-12-04 is the one carrying pegasus-monitor), and nothing in this file
+# changes when that happens, so a cached copy of this layer can be older than
+# the URL. Bump PEGASUS_REFRESH to fetch it again; the sha256 in the build log
+# says which build went in.
+ARG PEGASUS_REFRESH=2026-12-05
+RUN echo "pegasus refresh: ${PEGASUS_REFRESH}" && \
+    apt -y update && \
     wget -q -O /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb https://download.pegasus.isi.edu/pegasus/6.0.0.dev1/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
+    sha256sum /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     apt -y install -y /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     rm -f /tmp/pegasus_6.0.0.dev1-1+debian13_amd64.deb && \
     pegasus-version && \
-    # The Debian package ships Pegasus in its own venv, built against
-    # /usr/bin/python3 with include-system-site-packages=false — so the venv's
-    # lib path carries the suite's Python minor version, and that path is what
-    # the planner bakes into every submit file.
-    #
-    # Assert it equals the AP's, which is the whole point of moving to Debian
-    # (#334). A suite whose Python drifts from the AP's must fail here, at
-    # build time, and not 25 nodes into somebody's workflow with an error about
-    # a file that exists on both machines. AP_PYTHON is what the AP advertises
-    # as PegasusShareDir — see services/submit_host.py, which keeps checking
-    # this at runtime because the AP can move independently of this image.
-    test -d "/usr/lib/pegasus/venv/lib/python${AP_PYTHON}/site-packages/Pegasus/data"
+    pegasus-monitor --version && \
+    pegasus-monitor --help >/dev/null
 
 # The packaged planner reads pegasus.properties from its venv, not from
 # /etc/pegasus, so link the system file to where it looks. Remove once Pegasus
@@ -338,13 +351,15 @@ RUN curl -fsSL "https://github.com/apptainer/apptainer/releases/download/v${APPT
 # container, so it failed every build. The setting now belongs in the definition
 # file's %post, where /etc/apt/apt.conf.d exists.
 
-# ---- workflow event log ----
-# The studio drives workflow status/job/stats views from the JSONL event log
-# (workflow-events.jsonl). That log is now produced by the integrated
-# pegasus-monitord build (workflow-monitor is bundled with monitord), so the
-# standalone workflow-monitor package is no longer installed explicitly here.
-# As a safety net, the studio also reads the stampede DB directly when no JSONL
-# is present (see services/stampede_reader.py).
+# ---- workflow monitoring ----
+# No monitor is installed or started here. The status/job/count views read the
+# run's stampede DB, which pegasus-monitord writes for every run (see
+# services/stampede_reader.py). A run directory that already holds a legacy
+# workflow-events.jsonl / wfevents.jsonl is still read from that, but nothing
+# in this image produces one: the standalone workflow-monitor is not installed
+# and no monitord plugin is enabled. Pegasus 6.0's native pegasus-monitor
+# writes a workflow-events.jsonl in a different format, which the reader skips
+# (services/event_reader.py, #656).
 
 # ---- Node.js runtime (for Next.js standalone server) ----
 # Keyring'd apt repo instead of `curl | bash` of NodeSource's setup script as

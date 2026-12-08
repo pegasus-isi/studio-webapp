@@ -39,6 +39,30 @@ export function formatDuration(seconds: number): string {
   return rest ? `${hours}h ${String(rest).padStart(2, "0")}m` : `${hours}h`;
 }
 
+/** How long ago something was made, for ages that can run to weeks: "3
+ *  days", not "71h 29m" (#719). Under two days it is formatDuration's. */
+export function formatAge(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 2 * 86400) return formatDuration(seconds);
+  const days = Math.floor(seconds / 86400);
+  return `${days} days`;
+}
+
+/**
+ * An exit code as the backend sends it, for display. Codes arrive decoded
+ * the way Pegasus's own tools show them: a negative number is the signal
+ * that killed the step (-9 is SIGKILL), and -128 is "failed without an exit
+ * code". Shown bare, "-9" reads as a typo for 9.
+ */
+export function formatExitCode(code: unknown): string {
+  if (code == null || code === "") return "\u2014";
+  const n = typeof code === "number" ? code : Number(code);
+  if (!Number.isInteger(n)) return String(code);
+  if (n === -128) return "unknown";
+  if (n < 0) return `signal ${-n}`;
+  return String(n);
+}
+
 /**
  * Badge colour for a status string (light + dark), from the app-wide
  * palette in lib/tone.ts. "generated" (a workflow written but not yet

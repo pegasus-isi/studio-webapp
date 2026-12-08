@@ -57,6 +57,35 @@ def test_summarize_ignores_dynamic_slots_and_is_case_insensitive():
     assert s["nodes"] == 1 and s["total_cpus"] == 8
 
 
+def test_summarize_lists_each_node():
+    """The node list behind the card's totals (#713): one entry per node, from
+    its partitionable slot, as condor_status -json writes the attributes."""
+    vm = {
+        **_slot("r1", cpus=4, busy=(1,)),
+        "Machine": "82472384-1d13-47e9-99a2-6da040717b19-node1.novalocal",
+        "OpSysAndVer": "Rocky9", "Arch": "X86_64",
+        "TotalSlotMemory": 7681, "ChildMemory": [1024],
+        "TotalSlotDisk": 33488884.0, "Disk": 28246004,
+        "HasSingularity": True, "NumDynamicSlots": 1,
+        "MyAddress": "<23.134.233.66:40529?CCBID=x&addrs=23.134.233.66-40529+[2001-400--1]-40529&noUDP>",
+    }
+    old = {**_slot("gone", cpus=2, busy=()), "Machine": "studio", "Disk": 4_000_000,
+           "TotalSlotDisk": 4_000_000, "HasSingularity": False}
+    dyn = {"Name": "slot1_1@node1", "PartitionableSlot": False, "hpc_annex_request_id": "r1"}
+    s = annex.summarize("alice", [_request("r1")], [vm, old, dyn], [])
+    nodes = {n["name"]: n for n in s["node_list"]}
+    assert list(nodes) == sorted(nodes) and len(nodes) == 2
+    n1 = nodes["82472384-1d13-47e9-99a2-6da040717b19-node1.novalocal"]
+    assert n1["os"] == "Rocky9" and n1["address"] == "23.134.233.66"
+    assert (n1["cpus"], n1["busy_cpus"], n1["steps"]) == (4, 1, 1)
+    assert (n1["memory_mb"], n1["busy_memory_mb"]) == (7681, 1024)
+    assert (n1["disk_mb"], n1["free_disk_mb"]) == (32703, 27583)
+    assert n1["apptainer"] is True and n1["untracked"] is False
+    assert n1["started_at"] == 1000 and n1["retires_at"] == 5000
+    st = nodes["studio"]
+    assert st["untracked"] is True and st["apptainer"] is False and st["disk_mb"] == 3906
+
+
 def test_get_status_not_enabled(monkeypatch):
     annex._cache["data"] = None
     monkeypatch.setattr(annex, "_config", {"enabled": "", "collector": ""})
@@ -239,6 +268,120 @@ def test_annex_actions_refused_on_ood(client, tmp_path, monkeypatch):
     assert client.get("/api/provisioning/annex/bundle").status_code == 404
 
 
+# --- the VM version of the setup file (#704) ---
+
+
+def _real_bundle(path, top="annex-alice"):
+    """A tarball laid out like `htcondor annex create`'s."""
+    import io
+    import tarfile
+
+    files = {
+        "annex.record": b"JOB_NAME=alice\n",
+        "annex.token": b"secret-token\n",
+        "annex-setup.sh": b"#!/bin/bash\necho setup\n",
+    }
+    with tarfile.open(path, "w") as tar:
+        d = tarfile.TarInfo(top)
+        d.type = tarfile.DIRTYPE
+        d.mode = 0o755
+        tar.addfile(d)
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"{top}/{name}")
+            info.size = len(data)
+            info.mode = 0o755 if name.endswith(".sh") else 0o600
+            tar.addfile(info, io.BytesIO(data))
+    return files
+
+
+def test_vm_bundle_adds_the_join_script(tmp_path):
+    import io
+    import tarfile
+
+    src = tmp_path / "annex-alice.tar"
+    files = _real_bundle(src)
+    name, data = annex.vm_bundle({"path": str(src)})
+    assert name == "annex-alice-vm.tar"
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        names = tar.getnames()
+        # Everything the cluster version has, unchanged and in one directory,
+        # so `sudo ./annex-alice/vm-join.sh` finds its files beside it.
+        for f, content in files.items():
+            assert tar.extractfile(f"annex-alice/{f}").read() == content
+        assert tar.getmember("annex-alice/annex.token").mode == 0o600
+        join = tar.getmember("annex-alice/vm-join.sh")
+        assert join.mode == 0o755
+        assert tar.extractfile(join).read() == annex.VM_JOIN_SCRIPT.read_bytes()
+        assert names.count("annex-alice/vm-join.sh") == 1
+
+
+def test_vm_bundle_refuses_an_unexpected_layout(tmp_path):
+    import io
+    import tarfile
+
+    src = tmp_path / "annex-alice.tar"
+    with tarfile.open(src, "w") as tar:
+        for name in ("a/annex.record", "b/annex.token"):
+            info = tarfile.TarInfo(name)
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+    try:
+        annex.vm_bundle({"path": str(src)})
+    except ValueError as e:
+        assert "layout" in str(e)
+    else:
+        raise AssertionError("a two-directory tarball was accepted")
+
+
+def test_vm_bundle_endpoint(client, tmp_path, monkeypatch):
+    import io
+    import tarfile
+    from pathlib import Path
+
+    _fake_create(tmp_path, monkeypatch)
+    assert client.get("/api/provisioning/annex/vm-bundle").status_code == 404
+    res = client.post("/api/provisioning/annex/bundle")
+    path = Path(res.json()["bundle"]["path"])
+    # The fake create writes "tar!", which is not a tarball: said, not a 500.
+    bad = client.get("/api/provisioning/annex/vm-bundle")
+    assert bad.status_code == 502 and "VM setup file" in bad.json()["detail"]
+    _real_bundle(path)
+    dl = client.get("/api/provisioning/annex/vm-bundle")
+    assert dl.status_code == 200
+    assert 'filename="annex-alice-vm.tar"' in dl.headers["content-disposition"]
+    assert "attachment" in dl.headers["content-disposition"]
+    with tarfile.open(fileobj=io.BytesIO(dl.content)) as tar:
+        assert "annex-alice/vm-join.sh" in tar.getnames()
+    monkeypatch.setenv("STUDIO_DEPLOYMENT", "ood")
+    assert client.get("/api/provisioning/annex/vm-bundle").status_code == 404
+
+
+def test_vm_join_script_is_valid_shell_and_keeps_its_fixes():
+    import shutil
+    import subprocess
+
+    text = annex.VM_JOIN_SCRIPT.read_text()
+    if shutil.which("bash"):
+        subprocess.run(["bash", "-n", str(annex.VM_JOIN_SCRIPT)], check=True)
+    # Each line below was a failure on a real VM before it was there.
+    assert "STARTD_NOCLAIM_SHUTDOWN = 0" in text  # idle node exits, VM keeps billing
+    assert 'ln -s ../lib "$t/$top/usr/libexec/lib"' in text  # Ubuntu tarball RPATH
+    assert "Restart=on-failure" in text  # a clean condor_off stays down
+    # Pegasus finds apptainer with `which`; the node's copy was only HTCondor's (#707).
+    assert 'ln -sfn "$A/usr/libexec/apptainer" /usr/bin/apptainer' in text
+    # Administrators run /usr/bin/apptainer as root: its target must not be
+    # writable by studio-annex, which owns everything under $D.
+    assert "A=/opt/studio-annex/apptainer" in text and "chown -R root:root /opt/studio-annex" in text
+    # ...and root unpacks it from its own download, never from the user's cached
+    # tarball, which any workflow step could have replaced before a rerun.
+    assert 'tar xzf "$tarball" -C "$u" --no-same-owner --no-same-permissions' in text
+    assert 'tar xzf "$f" -C "$t"' not in text.split("as_annex 'for f in")[0]
+    # Everything comes from the setup file and HTCondor's tarball, not a package repo.
+    assert "install apptainer" not in text and "apt-get install" not in text
+    # /etc/os-release defines NAME; a script variable of that name was clobbered.
+    assert "$NAME" not in text and "${NAME}" not in text
+
+
 def test_status_reports_bundle(tmp_path, monkeypatch):
     _fake_create(tmp_path, monkeypatch)
     annex._cache["data"] = None
@@ -409,3 +552,37 @@ def test_summarize_reports_nodes_from_a_closed_request_apart():
     assert s["requests"]["active"] == 0 and s["requests"]["untracked"] == 1
     assert s["requests"]["total"] == 1 and s["requests"]["pending"] == 1
     assert s["untracked_nodes"] == 1
+
+
+def test_summarize_matches_a_request_id_condor_q_left_as_an_expression():
+    """`htcondor annex create` sets hpc_annex_request_id = GlobalJobId, and
+    condor_q -json prints it unevaluated. The node carries the evaluated id,
+    so it must match through GlobalJobId, or a live request's node reads as
+    coming from a closed one (seen on the hosted AP, 2026-12-07)."""
+    gid = "ap.pegasus-ai.org#18877.0#1796501885"
+    req = {
+        "hpc_annex_name": "alice",
+        "hpc_annex_request_id": "/Expr(GlobalJobID)/",
+        "GlobalJobId": gid,
+        "JobStatus": 1,
+    }
+    s = annex.summarize("alice", [req], [_slot(gid)], [])
+    assert s["established"] is True and s["nodes"] == 1
+    assert s["untracked_nodes"] == 0 and s["requests"]["untracked"] == 0
+    assert s["requests"]["total"] == 1
+
+
+def test_request_id_prefers_a_literal_value():
+    assert annex._request_id({"hpc_annex_request_id": "r1", "globaljobid": "g"}) == "r1"
+    assert annex._request_id({"hpc_annex_request_id": "/Expr(GlobalJobId)/"}) == "/Expr(GlobalJobId)/"
+
+
+def test_image_condor_config_names_the_annex_token_domain():
+    """`htcondor annex status` counts only slots authenticated as
+    <user>@$(ANNEX_TOKEN_DOMAIN); unset, that was the pod's hostname and the
+    command reported no nodes while three were connected (#711)."""
+    from pathlib import Path
+
+    conf = Path(__file__).resolve().parents[2] / "docker" / "htcondor" / "90-studio.conf"
+    lines = [line.split("#", 1)[0].strip() for line in conf.read_text().splitlines()]
+    assert "ANNEX_TOKEN_DOMAIN = studio.pegasus-ai.org" in lines

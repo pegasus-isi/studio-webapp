@@ -173,9 +173,13 @@ class WorkflowRunResponse(BaseModel):
     failed_jobs: int = 0
     running_jobs: int = 0  # executing on a worker
     queued_jobs: int = 0  # unfinished and not executing (queued, held, waiting)
+    unfinished_jobs: int = 0  # left without a result when the run ended
     exec_site: str | None = None
     created_at: str
     updated_at: str
+    # See WorkflowProjectRunResponse.
+    submitted_by: str | None = None
+    agent: str | None = None
 
 
 class WorkflowListResponse(BaseModel):
@@ -191,6 +195,10 @@ class WorkflowProjectRunResponse(BaseModel):
     # Path relative to $HOME, which is JupyterLab's root — the browser only has
     # the absolute container path and cannot derive this itself.
     jupyter_path: str = ""
+    # Who submitted it: "studio" (the Run button), "agent", or None when the
+    # run carries no record (services/run_origin.py). `agent` names the tool.
+    submitted_by: str | None = None
+    agent: str | None = None
 
 
 class WorkflowProjectResponse(BaseModel):

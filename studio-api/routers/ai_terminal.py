@@ -73,6 +73,11 @@ async def ai_tool_terminal(websocket: WebSocket, tool_id: str) -> None:
     binary_path = shutil.which(binary)
     if binary_path:
         shell_cmd = [binary_path]
+        # Workflows this tool plans are marked as an agent's
+        # (services/run_origin.py). Not on the fallback shell below.
+        from services.run_origin import agent_env
+
+        env.update(agent_env(tool_id))
     else:
         install_cmd = info.get("install_command", f"npm install -g {binary}")
         shell_cmd = [

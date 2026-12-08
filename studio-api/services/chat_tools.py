@@ -94,8 +94,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "name": "get_run_jobs",
             "description": (
                 "Job-level detail for one workflow run (id, transformation,"
-                " status, exit code, site, duration). run_id defaults to the"
-                " run in the active chat context."
+                " status, exit code, site, duration). exitcode is the job's;"
+                " app_exitcode, when set, is the failed program's own (a"
+                " negative value is the signal that killed it). run_id"
+                " defaults to the run in the active chat context."
             ),
             "parameters": {
                 "type": "object",
@@ -107,8 +109,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "status": {
                         "type": "string",
                         "description": (
-                            "Only jobs in this state, e.g. 'failed' or"
-                            " 'running' (optional)"
+                            "Only jobs with this status: pending, queued,"
+                            " held, running, succeeded, failed, or unfinished"
+                            " (left without a result when the run ended)"
+                            " (optional)"
                         ),
                     },
                 },
@@ -126,6 +130,32 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 " code and stderr excerpt, plus any HTCondor hold reasons."
                 " The right first call for 'why did it fail?'. run_id defaults"
                 " to the run in the active chat context."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "run_id": {
+                        "type": "string",
+                        "description": "Workflow run id (optional with a run context)",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "explain_run_waiting",
+            "description": (
+                "Why a run is not progressing: each held job with a classified"
+                " cause, HTCondor's hold reason and a suggested action, and"
+                " why queued jobs are idle (pool capacity, resource requests"
+                " no slot can satisfy, user priority). The right call for"
+                " 'why is it stuck / held / still waiting?'; for jobs that"
+                " failed use diagnose_run. Queries HTCondor, so call it when"
+                " asked, not repeatedly. run_id defaults to the run in the"
+                " active chat context."
             ),
             "parameters": {
                 "type": "object",
@@ -195,6 +225,10 @@ def _compact_run_row(run: dict[str, Any], detail: dict[str, Any]) -> dict[str, A
         "completed_jobs": detail.get("completed_jobs", 0),
         "failed_jobs": detail.get("failed_jobs", 0),
         "running_jobs": detail.get("running_jobs", 0),
+        # "studio" (the user's Run button), "agent", or null (not recorded),
+        # so the model can tell its own submissions from the user's.
+        "submitted_by": run.get("submitted_by"),
+        "agent": run.get("agent"),
     }
 
 
@@ -227,6 +261,8 @@ async def execute(
             return await _run_jobs(run_dir, arguments.get("status"))
         if name == "diagnose_run":
             return await _diagnose(run_dir)
+        if name == "explain_run_waiting":
+            return await _explain_waiting(run_dir)
         if name == "list_run_outputs":
             return await _outputs(run_dir)
     except Exception as e:  # noqa: BLE001 — a broken tool must answer, not raise
@@ -336,6 +372,7 @@ async def _run_jobs(run_dir: str, status_filter: Any) -> str:
             "transformation": j.get("transformation"),
             "status": j.get("status"),
             "exitcode": j.get("exitcode"),
+            "app_exitcode": j.get("app_exitcode"),
             "site": j.get("site"),
             "duration": j.get("duration"),
         }
@@ -355,18 +392,11 @@ async def _diagnose(run_dir: str) -> str:
     jobs = await get_workflow_jobs(run_dir)
     cards = run_diagnosis.diagnose_jobs(jobs)
 
-    # Hold reasons ride the cached condor snapshot; an unreachable queue means
-    # no hold cards, not a failed diagnosis.
-    try:
-        from services import condor_pool
-
-        status = await condor_pool.get_status()
-        demand = status.get("demand") or {}
-        cards.extend(
-            run_diagnosis.diagnose_holds(demand.get("held_reasons") or [])
-        )
-    except Exception:  # noqa: BLE001 — best-effort enrichment
-        pass
+    # Hold reasons ride the cached condor snapshot, scoped to this run's jobs
+    # (#691); an unreachable queue means no hold cards, not a failed diagnosis.
+    cards.extend(
+        await run_diagnosis.run_hold_cards(run_dir, detail.get("status"))
+    )
 
     for card in cards:
         technical = str(card.get("technical") or "")
@@ -385,6 +415,33 @@ async def _diagnose(run_dir: str) -> str:
         },
         indent=1,
     )
+
+
+async def _explain_waiting(run_dir: str) -> str:
+    from services import native_monitor
+
+    result = await native_monitor.explain(run_dir)
+    hints = {
+        "ok": (
+            "'held' lists held jobs (code, summary, hold_reason, suggestions)."
+            " 'idle' explains queued jobs: 'mismatches' are jobs asking for"
+            " more than any slot has; 'pool' is null when the pool was not"
+            " queried. 'idle' is null once the workflow has ended"
+            " ('workflow_state' WORKFLOW_TERMINATED): nothing is waiting, and"
+            " a failed run's jobs are in 'failed'. 'not_checked' names sources"
+            " that could not be read, so an empty 'held' there means unknown,"
+            " not none."
+        ),
+        "starting": "The run is too new to have recorded state; try again shortly.",
+        "unavailable": (
+            "This tool cannot run here. Use get_run_jobs and diagnose_run"
+            " instead, and say that held and idle reasons are not available."
+        ),
+    }
+    hint = hints.get(str(result.get("state")))
+    if hint:
+        result = {**result, "hint": hint}
+    return json.dumps(result, indent=1)
 
 
 async def _outputs(run_dir: str) -> str:

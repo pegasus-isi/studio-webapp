@@ -13,9 +13,10 @@
  *   cluster, an ACCESS allocation). Nothing to provision; they lease nodes
  *   from its scheduler as an HTCondor annex and the nodes join the access
  *   point. The tab is the annex's status and setup checklist.
- * - "Cloud & testbeds" (FABRIC, Chameleon, Jetstream2, ...): the machines
- *   do not exist yet, so Studio has to create them first. Not built; the
- *   tab says so, which is the agreed way to show what is coming (#522).
+ * - "Cloud & testbeds" (FABRIC, Chameleon, Jetstream2, ...): a VM the user
+ *   created in their own allocation joins the same annex, from a VM version
+ *   of the same setup file (#704). Studio creating the VM itself is a later
+ *   step; this is the join it will reuse.
  *
  * Tabs select what is shown, never what runs: the access point routes every
  * job to the pool or the user's annex on its own. The `resource_source`
@@ -23,9 +24,10 @@
  */
 
 import { useState } from "react";
-import { Cloud, Sparkles } from "lucide-react";
+import { Cloud, Server } from "lucide-react";
 import type { AnnexStatus } from "@/lib/api/client";
 import { AnnexPanel } from "@/components/resources/annex-panel";
+import { VmJoinPanel } from "@/components/resources/vm-join-panel";
 import { cn } from "@/lib/utils";
 
 type Tab = "cluster" | "cloud";
@@ -44,12 +46,7 @@ export function SourceTabs({ annex }: { annex?: AnnexStatus }) {
     {
       id: "cloud",
       label: "Cloud & testbeds",
-      icon: Sparkles,
-      badge: (
-        <span className="rounded-full border border-line px-1.5 py-px text-2xs font-medium uppercase tracking-wider text-fgsubtle">
-          Soon
-        </span>
-      ),
+      icon: Server,
     },
   ];
 
@@ -103,15 +100,17 @@ export function SourceTabs({ annex }: { annex?: AnnexStatus }) {
             )}
           </>
         ) : (
-          <div className="rounded-xl border border-dashed border-line p-6 text-center">
-            <Sparkles size={20} aria-hidden="true" className="mx-auto text-fgsubtle" />
-            <p className="mt-2 text-sm font-medium text-fg">Coming soon</p>
-            <p className="mx-auto mt-1 max-w-md text-sm text-fgmuted">
-              Cloud and testbed providers such as FABRIC, Chameleon or Jetstream2,
-              where Studio creates the machines first and they then join the same
-              way.
+          <>
+            <p className="mb-4 text-sm text-fgmuted">
+              Join a VM you created on Jetstream2, Chameleon, FABRIC or a cloud. It runs only
+              your work, the same way as nodes from a cluster, and stays until you delete it.
             </p>
-          </div>
+            {annex ? (
+              <VmJoinPanel annex={annex} />
+            ) : (
+              <p className="text-sm text-fgmuted">The status of your own nodes is not available.</p>
+            )}
+          </>
         )}
       </div>
     </section>

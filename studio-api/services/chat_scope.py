@@ -189,6 +189,8 @@ async def _project_for_run_dir(run_dir: str) -> dict[str, Any] | None:
 
 
 def _format_failure_cards(cards: list[dict[str, Any]]) -> list[str]:
+    from services import run_diagnosis
+
     lines: list[str] = []
     for card in cards[:_MAX_FAILURE_CARDS]:
         step = card.get("step") or "(cluster)"
@@ -196,7 +198,9 @@ def _format_failure_cards(cards: list[dict[str, Any]]) -> list[str]:
         if card.get("action"):
             lines.append(f"  - Suggested action: {card['action']}")
         if card.get("exitcode") not in (None, ""):
-            lines.append(f"  - Exit code: {card['exitcode']}")
+            lines.append(
+                f"  - Exit code: {run_diagnosis.describe_exit(card['exitcode'])}"
+            )
         technical = str(card.get("technical") or "").strip()
         if technical:
             lines.append(
@@ -221,16 +225,10 @@ async def _run_scope(run_id: str) -> str | None:
     jobs = await get_workflow_jobs(run_dir)
     cards = run_diagnosis.diagnose_jobs(jobs)
 
-    # Hold reasons ride the cached condor snapshot when it's reachable; a dead
-    # or absent queue just means no hold cards, not a failed scope.
-    try:
-        from services import condor_pool
-
-        status = await condor_pool.get_status()
-        demand = status.get("demand") or {}
-        cards.extend(run_diagnosis.diagnose_holds(demand.get("held_reasons") or []))
-    except Exception:  # noqa: BLE001 — best-effort enrichment
-        pass
+    # Hold reasons ride the cached condor snapshot, scoped to this run's jobs
+    # (#691); a dead or absent queue just means no hold cards, not a failed
+    # scope.
+    cards.extend(await run_diagnosis.run_hold_cards(run_dir, detail.get("status")))
 
     lines = [
         f"### Run: {os.path.basename(run_dir)}",

@@ -13,7 +13,8 @@ from services.stampede_reader import read_stampede_events
 
 def _make_stampede_db(run_dir: str) -> None:
     """Create a minimal stampede DB mirroring a failed csv-summary run:
-    8 abstract jobs, 3 succeeded, 1 compute failed (exit 256), 4 never ran.
+    8 abstract jobs, 3 succeeded, 1 compute failed (exit 1, which the DB
+    stores as the raw wait status 256), 4 never ran.
     """
     os.makedirs(run_dir, exist_ok=True)
     # braindump points submit_dir at run_dir so the reader finds the DB.
@@ -109,9 +110,12 @@ def test_stampede_fallback_reconstructs_jobs_and_status(tmp_path):
     assert len(jobs) == 8  # all abstract jobs listed
     by_name = {j["job_id"]: j for j in jobs}
 
-    # The compute job failed (exit 256), with site, duration, and stderr.
+    # The compute job failed (exit 1, stored as 256), with site, duration,
+    # and stderr.
     compute = by_name["summarize_csv_x"]
     assert compute["status"] == "failed"
+    assert compute["exitcode"] == 1
+    assert compute["app_exitcode"] == 1
     assert compute["transformation"] == "summarize_csv"
     assert compute["maxrss"] == 2048
     assert compute["site"] == "condorpool"
@@ -125,8 +129,9 @@ def test_stampede_fallback_reconstructs_jobs_and_status(tmp_path):
     assert succeeded["site"] == "local"
     assert succeeded["duration"] == 1.5
     assert succeeded["stderr"] is None
-    # Jobs that never ran stay pending (DAG would render them gray).
-    assert by_name["cleanup_a"]["status"] == "pending"
+    # Jobs that never ran are unfinished, not pending: the run has ended, so
+    # nothing is waiting any more (DAG still renders them gray).
+    assert by_name["cleanup_a"]["status"] == "unfinished"
 
     detail = event_reader.workflow_detail(events)
     assert detail["status"] == "failed"
@@ -224,6 +229,35 @@ def test_job_details_include_the_host_a_job_ran_on(tmp_path):
     assert details["summarize_csv_x"]["host"] == "exp-1-19.expanse.sdsc.edu"
     # Never ran, so no instance and no host.
     assert details["cleanup_a"]["host"] is None
+
+
+def test_unknown_host_falls_back_to_the_pegasuslite_line(tmp_path):
+    """monitord stores "unknown" when kickstart found no reverse DNS for the
+    node, while PegasusLite's stderr line still names it (#709)."""
+    from services.stampede_reader import read_stampede_job_details
+
+    run_dir = str(tmp_path / "run0014")
+    _make_stampede_db(run_dir)
+    _add_hosts(run_dir, {101: "unknown"})
+    con = sqlite3.connect(os.path.join(run_dir, "csv_summary-0.stampede.db"))
+    # As monitord writes it: the job's stderr, URL-encoded.
+    con.execute(
+        "UPDATE job_instance SET stderr_text=? WHERE job_instance_id=101",
+        ("2026-12-08 16:44:24: Executing on host 8247-node1.novalocal IP=10.30.6.155"
+         "%0A%0A########################[Pegasus Lite] Setting up workdir",),
+    )
+    con.commit()
+    con.close()
+    assert read_stampede_job_details(run_dir)["summarize_csv_x"]["host"] == "8247-node1.novalocal"
+
+
+def test_unknown_host_without_a_pegasuslite_line_stays_unknown(tmp_path):
+    from services.stampede_reader import read_stampede_job_details
+
+    run_dir = str(tmp_path / "run0015")
+    _make_stampede_db(run_dir)
+    _add_hosts(run_dir, {101: "unknown"})
+    assert read_stampede_job_details(run_dir)["summarize_csv_x"]["host"] == "unknown"
 
 
 def test_missing_host_table_leaves_the_other_details_intact(tmp_path):

@@ -356,9 +356,15 @@ export interface WorkflowRun {
   failed_jobs: number;
   running_jobs?: number;
   queued_jobs?: number;
+  /** Steps left without a result when the run ended; 0 while it is going. */
+  unfinished_jobs?: number;
   exec_site: string | null;
   created_at: string;
   updated_at: string;
+  /** "studio" (the Run button), "agent", or null: no record on the run. */
+  submitted_by?: string | null;
+  /** The agent's tool id ("opencode", "claude-code", ...) when submitted_by is "agent". */
+  agent?: string | null;
 }
 
 export async function getWorkflows() {
@@ -427,6 +433,9 @@ export interface WorkflowProjectRun {
   status: string;
   /** Path relative to $HOME (JupyterLab's root); "" when outside it. */
   jupyter_path: string;
+  /** See WorkflowRun.submitted_by. */
+  submitted_by?: string | null;
+  agent?: string | null;
 }
 
 export interface WorkflowProject {
@@ -627,6 +636,14 @@ export interface RunFlowSnapshot {
   stages?: RunFlowStage[];
   failure?: RunFlowFailure | null;
   run_dir?: string;
+  /** The run's id in the workflows list (braindump `wf_uuid`), for linking. */
+  run_id?: string;
+  /**
+   * When the run was sent, as wall-clock epoch seconds; null until then.
+   * Format it in the browser's timezone. `succeeded` means only that the run
+   * started, so this is shown as a time, not as a live status (#694).
+   */
+  submitted_at?: number | null;
   active: boolean;
 }
 
@@ -1060,7 +1077,35 @@ export interface AnnexStatus {
   requires_jobs?: boolean;
   oldest_started_at?: number | null;
   oldest_retires_at?: number | null;
+  /** One entry per node, from its partitionable slot (#713). */
+  node_list?: AnnexNode[];
   checked_at?: number;
+}
+
+/** One node of the user's annex: a cluster node or a joined VM. */
+export interface AnnexNode {
+  /** The machine name the node advertises (a VM's hostname). */
+  name: string;
+  os: string | null;
+  arch: string | null;
+  /** The IPv4 it connects from (the public one for a VM behind NAT). */
+  address: string | null;
+  cpus: number;
+  busy_cpus: number;
+  gpus: number;
+  busy_gpus: number;
+  memory_mb: number;
+  busy_memory_mb: number;
+  disk_mb: number;
+  /** Disk no running step has claimed. */
+  free_disk_mb: number;
+  apptainer: boolean;
+  /** Steps running on it now. */
+  steps: number;
+  started_at: number | null;
+  retires_at: number | null;
+  /** From a setup file whose request was closed (#584). */
+  untracked: boolean;
 }
 
 export interface ProvisioningStatus {
@@ -1107,6 +1152,11 @@ export async function createAnnexBundle() {
 /** Where the browser fetches the current bundle (an attachment). */
 export function annexBundleUrl() {
   return apiUrl("provisioning/annex/bundle");
+}
+
+/** The same bundle with `vm-join.sh` added, for a VM the user created (#704). */
+export function annexVmBundleUrl() {
+  return apiUrl("provisioning/annex/vm-bundle");
 }
 
 /** Run `htcondor annex shutdown <user>`: release the nodes now. */

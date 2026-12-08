@@ -8,7 +8,8 @@
 > `studio-api/services/run_placement.py`). Keep the three in step.
 > First drafted by Mats Rynge on 2026-10-15 for the command-line flow; rewritten
 > 2026-11-02 for the page as it now stands (#532, #534, #544, #558, #566,
-> #570, #576, #578, #582, #584, #612, #627). Under Open OnDemand there is no
+> #570, #576, #578, #582, #584, #612, #627), and extended for VMs on
+> 2026-12-07 (#704, `vm-join-panel.tsx`). Under Open OnDemand there is no
 > annex: the cluster is the install, and the same Resources section is
 > called "Where workflows run".
 
@@ -73,8 +74,14 @@ always use `htcondor annex create $USER`; any other name is never matched.
 
 ## Connecting your nodes (Resources → Bring Your Own Compute)
 
-The section shows your nodes' status (nodes, CPUs and GPUs busy and total,
-requests waiting, up and done, your steps running and queued) and a
+The section shows your nodes' status (processors, GPUs, memory and disk in
+use out of the total, and your steps running and queued; requests waiting,
+up and done appear only while one is waiting, held or closed), then one line
+per node: its name, whether it is idle or running steps, its size, and how
+long it has been up. Expanding a node shows its size,
+notes on why it may take no steps (under 5 GB of disk, no Apptainer, a closed
+setup file) and its exact host name and address; a node with a warning says
+so while collapsed (#713, #717). Below that is a
 five-step checklist that ticks itself off as Studio sees each step happen.
 
 1. **Run a workflow** set to **Bring Your Own Compute**. HTCondor brings your
@@ -132,6 +139,84 @@ five-step checklist that ticks itself off as Studio sees each step happen.
    cluster's scheduler starts the job, the nodes appear in the status above
    and your waiting steps start on them.
 
+## Joining a VM (Resources → Bring Your Own Compute → Cloud & testbeds)
+
+A VM you created yourself on Jetstream2, Chameleon, FABRIC or a commercial
+cloud can join the same annex (#704). It is not a second mechanism: the setup
+file `htcondor annex create` makes is written for a Slurm job, but its
+`hpc.slurm` starts the node directly when there is no Slurm, so a VM can run
+it. The node connects out to the access point on port 9618 (through its
+connection broker), so the VM needs outbound internet access and no open
+ports. Studio does not create the VM; that is a later step.
+
+The tab is a three-step checklist:
+
+1. **Create a VM** with systemd. Give it room: workflow steps ask for 5 GB
+   of disk each and often 2 to 4 GB of memory, and an annex node takes a
+   step straight from the access point only if the step fits, so a step that
+   does not fit waits with no message. Jetstream2's featured Ubuntu image
+   leaves under 5 GB free on a 20 GB root disk; choose a bigger root disk or
+   flavor. On FABRIC, use a site with IPv4 or add FABNetv4Ext: the access
+   point has no IPv6 address.
+2. **Download the VM setup file**, `annex-<you>-vm.tar`: the current setup
+   file (`GET /api/provisioning/annex/vm-bundle`, built on each download by
+   `services/annex.py` `vm_bundle()`) with `vm-join.sh`
+   (`studio-api/services/annex_vm_join.sh`) added. Creating a setup file
+   still needs a run in the queue.
+3. **Copy it to the VM and run one command**:
+   `tar xf annex-<you>-vm.tar && sudo ./annex-<you>/vm-join.sh`.
+
+`vm-join.sh` installs the files under `/var/lib/studio-annex`, downloads
+HTCondor, and runs the node as the `studio-annex` systemd service under an
+unprivileged `studio-annex` user. It also fixes three things a VM needs that
+a batch job does not, each found on a real Jetstream2 or FABRIC VM:
+
+- **Idle exit.** The setup file's node leaves after 5 idle minutes. On Slurm
+  that gives the allocation back; on a VM HTCondor exits and the VM keeps
+  billing, no longer joined. `vm-join.sh` sets `STARTD_NOCLAIM_SHUTDOWN = 0`
+  in `~/.condor/annex_pilot_config`, which the node reads last. The service
+  restarts after a crash (`Restart=on-failure`) but not after a clean exit.
+- **HTCondor's Ubuntu and Debian builds.** In the 25.15 tarballs the helper
+  daemons in `usr/libexec/condor/` look for libraries in `usr/libexec/lib`,
+  which does not exist, so `condor_shared_port` exits with status 127 and the
+  node never joins. `vm-join.sh` adds a `usr/libexec/lib -> ../lib` link
+  inside the downloaded tarball. The EL builds (Rocky, AlmaLinux) do not
+  need it.
+- **Apptainer for container steps.** Pegasus starts a step's container
+  itself, finding `apptainer` with `which` (with `PATH=/usr/bin:/bin` when
+  the job has none). The node's own Apptainer comes inside HTCondor's
+  tarball, where only HTCondor looks, so the slot advertised
+  `HasSingularity` while every container step failed with "Unable to find
+  apptainer or singularity executable" (#707; the quickstart has no
+  container, which is why the first test passed). When the VM has no
+  Apptainer of its own, `vm-join.sh` unpacks that copy into
+  `/opt/studio-annex/apptainer`, owned by root (`studio-annex` owns
+  everything under `/var/lib/studio-annex`, and an administrator may run
+  `apptainer` as root), links it to `/usr/bin/apptainer`, and
+  checks that the `studio-annex` user can run a container with it. Root
+  takes that copy from its own download of the HTCondor tarball (the node
+  is handed the same file, so it is downloaded once), never from the
+  node's cached tarball: every workflow step runs as `studio-annex` and
+  could replace that before a rerun. For the same reason the script does
+  everything else under `/var/lib/studio-annex` as `studio-annex`. Nothing
+  is installed from a package repository: the only download is HTCondor's
+  tarball, as for a cluster.
+- **Disk and memory.** It warns when the VM has under 5 GB free (no step
+  fits) or under 4 GB of memory, and notes when under 10 GB means one step
+  at a time. A node measures its disk when it starts, so after freeing
+  space run `sudo systemctl restart studio-annex`.
+
+It also lets Apptainer use unprivileged user namespaces (Ubuntu 24.04
+restricts them) and installs `which` on minimal EL images. Running it again
+reinstalls cleanly.
+
+Tested: Ubuntu 24.04 on Jetstream2 (the quickstart ran with its steps on the
+VM), AlmaLinux 9 on FABRIC, and the Apptainer link on AlmaLinux 9 and
+Ubuntu 24.04 containers. The VM's node shows on the same status
+card as cluster nodes. To finish, delete or shelve the VM, which also stops
+it using your allocation, or run `sudo systemctl disable --now studio-annex`
+on it.
+
 ## When you are done
 
 Press **Release my nodes** (and confirm). Studio runs
@@ -142,4 +227,7 @@ expires. Leftover requests that no node is left to end (retired or held) can
 be removed with **Close old requests**.
 
 From a terminal, `htcondor annex status $USER` reports the same thing the
-page shows.
+page shows. It counts only nodes that authenticate as
+`<you>@$(ANNEX_TOKEN_DOMAIN)`, so the image sets that to the access
+point's trust domain, `studio.pegasus-ai.org` (#711); without it the
+command said "not established" while nodes were connected.

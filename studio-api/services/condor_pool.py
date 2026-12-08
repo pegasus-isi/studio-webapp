@@ -67,6 +67,16 @@ _POOL_LABELS = {
 _JOB_IDLE = 1
 _JOB_RUNNING = 2
 _JOB_HELD = 5
+_JOB_DEMAND = (_JOB_IDLE, _JOB_RUNNING, _JOB_HELD)
+
+# JobUniverse codes that never take a pool slot: the schedd runs them itself.
+# Scheduler universe (7) is DAGMan; local universe (12) is Studio's own
+# planning step and the bookkeeping job HTCondor submits for every annex
+# (annex-local-universe.py), which is deferred to the end of the annex's
+# lease and so sits idle for the whole lease by design. Counted as demand,
+# that one job read as "1 step waiting" next to 78 free CPUs, and as an hour
+# of resource pressure (#698).
+_SCHEDD_SIDE_UNIVERSES = (7, 12)
 
 
 def _as_int(value: Any) -> int:
@@ -220,9 +230,17 @@ def summarize_queue(
         "idle_memory_mb_requested": 0,
         "oldest_idle_seconds": None,
         "held_reasons": [],
+        # Each distinct (workflow, root workflow, reason) among held jobs. The
+        # queue-wide held_reasons above is for the Resources page; anything
+        # about one run must filter this instead, or one run's hold shows up
+        # on every other run's page (#691). Distinct rather than per job: one
+        # bad requirement holds a whole step, and a capped per-job list could
+        # drop a run's only hold once the queue is busy.
+        "held": [],
         "by_workflow": {},
     }
     held_reasons: list[str] = []
+    held_seen: set[tuple[Any, Any, str]] = set()
 
     def _wf_bucket(ad: dict[str, Any]) -> dict[str, Any] | None:
         wf_uuid = ad.get("pegasus_wf_uuid")
@@ -246,8 +264,17 @@ def summarize_queue(
     for raw in ads:
         ad = _lower_keys(raw)
         status = _as_int(ad.get("jobstatus"))
+        # total_jobs counts every ad the schedd still holds, removed and
+        # completed ones and schedd-side universes included: it is the size
+        # of the queue, not demand.
         demand["total_jobs"] += 1
-        wf = _wf_bucket(ad)
+        if _as_int(ad.get("jobuniverse")) in _SCHEDD_SIDE_UNIVERSES:
+            continue
+        # Only demand gets a workflow bucket. While a DAG is torn down the
+        # schedd keeps its Removed (3) and Completed (4) jobs for a while, and
+        # bucketing those left an all-zero row in Resources -> Waiting work
+        # for a run with nothing waiting (#695).
+        wf = _wf_bucket(ad) if status in _JOB_DEMAND else None
 
         if status == _JOB_RUNNING:
             demand["running_jobs"] += 1
@@ -258,6 +285,16 @@ def summarize_queue(
             reason = str(ad.get("holdreason") or "").strip()
             if reason:
                 held_reasons.append(reason[:200])
+            key = (
+                ad.get("pegasus_wf_uuid"),
+                ad.get("pegasus_root_wf_uuid"),
+                reason[:200],
+            )
+            if key not in held_seen:
+                held_seen.add(key)
+                demand["held"].append(
+                    {"wf_uuid": key[0], "root_wf_uuid": key[1], "reason": key[2]}
+                )
             if wf:
                 wf["held_jobs"] += 1
                 if reason and not wf["held_reason"]:

@@ -323,9 +323,9 @@ class UIPreferences(BaseModel):
     # Where extra computing power comes from, on the hosted deployment's
     # Resources page (#532): Studio's own pool, or a cluster the user already
     # has an account on (an HTCondor annex). Chooses what the page explains
-    # and shows; the access point routes jobs on its own. A provisioned
-    # source kind (cloud and testbed providers) is shown as coming and is
-    # not yet a value here.
+    # and shows; the access point routes jobs on its own. No longer read by
+    # the page (source-tabs.tsx); cloud and testbed VMs join the same annex
+    # (#704), so they would not be a value of their own here either.
     resource_source: Literal["pool", "annex"] = "pool"
 
 

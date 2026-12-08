@@ -183,11 +183,52 @@ def _apply(
     return fallback
 
 
-def classify_job_failure(stderr: str, exitcode: Any = None) -> tuple[str, str]:
-    """Explain one failed job. `exitcode` is folded into the searched text so
-    the numeric-only signals (137 for the OOM killer) can match even when the
-    job wrote nothing to stderr."""
-    haystack = f"{stderr or ''}\nexitcode: {exitcode}"
+def _signal(exitcode: Any) -> int | None:
+    """The signal number when `exitcode` is a decoded "killed by signal N".
+
+    The stampede reader hands exit codes over decoded the way Pegasus's own
+    tools do: -N for a death by signal N (-128 is not a signal, it is "failed
+    with no exit code").
+    """
+    try:
+        code = int(exitcode)
+    except (TypeError, ValueError):
+        return None
+    return -code if -127 <= code <= -1 else None
+
+
+def describe_exit(exitcode: Any) -> str:
+    """An exit code in words where the number alone would mislead."""
+    sig = _signal(exitcode)
+    return f"killed by signal {sig}" if sig else str(exitcode)
+
+
+def _exit_text(*exitcodes: Any) -> str:
+    """Exit codes as text the rules can search.
+
+    A death by signal N is also written the way a shell reports it, 128 + N,
+    so one rule covers a program that was SIGKILLed (-9) and a wrapper script
+    that exited 137 because its child was.
+    """
+    lines = []
+    for code in exitcodes:
+        if code in (None, ""):
+            continue
+        lines.append(f"exitcode: {code}")
+        sig = _signal(code)
+        if sig:
+            lines.append(f"exitcode: {128 + sig}")
+    return "\n".join(lines) or "exitcode: None"
+
+
+def classify_job_failure(
+    stderr: str, exitcode: Any = None, app_exitcode: Any = None
+) -> tuple[str, str]:
+    """Explain one failed job. The exit codes are folded into the searched
+    text so the numeric-only signals (137 for the OOM killer) can match even
+    when the job wrote nothing to stderr. `app_exitcode` is the program's own
+    when the reader knows it: the job's is often just the post-script's 1."""
+    haystack = f"{stderr or ''}\n{_exit_text(exitcode, app_exitcode)}"
     return _apply(_JOB_RULES, haystack, _JOB_FALLBACK)
 
 
@@ -216,7 +257,7 @@ def categorize_jobs(jobs: list[dict[str, Any]]) -> str:
     or DAGMan-level failure), which is a different problem worth keeping apart.
     """
     for card in diagnose_jobs(jobs):
-        haystack = f"{card.get('technical') or ''}\nexitcode: {card.get('exitcode')}"
+        haystack = f"{card.get('technical') or ''}\n{_exit_text(card.get('exitcode'))}"
         for (pattern, _cause, _action), category in zip(_JOB_RULES, _JOB_CATEGORIES):
             if pattern.search(haystack):
                 return category
@@ -259,13 +300,16 @@ def diagnose_jobs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not failed:
             continue
         stderr = str(job.get("stderr") or "")
-        cause, action = classify_job_failure(stderr, exitcode)
+        app_exitcode = job.get("app_exitcode")
+        cause, action = classify_job_failure(stderr, exitcode, app_exitcode)
         cards.append({
             "kind": "job",
             "step": _step_name(job),
             "cause": cause,
             "action": action,
-            "exitcode": exitcode,
+            # The program's own code when known: "exit 137" says something,
+            # the post-script's "exit 1" does not.
+            "exitcode": exitcode if app_exitcode in (None, "") else app_exitcode,
             # Kept, never led with.
             "technical": stderr,
         })
@@ -295,3 +339,62 @@ def diagnose_holds(held_reasons: list[str]) -> list[dict[str, Any]]:
             "technical": text,
         })
     return cards
+
+
+# Statuses after which nothing still in the queue can be holding the run; the
+# same line the readers draw when they relabel a finished run's steps.
+_ENDED_STATUSES = ("succeeded", "failed")
+
+
+def held_reasons_for_run(
+    demand: dict[str, Any], wf_uuid: str | None, status: str | None = None
+) -> list[str]:
+    """The hold reasons in a queue snapshot that belong to one run (#691).
+
+    A held job belongs to the run when its ``pegasus_wf_uuid`` is the run's
+    ``wf_uuid``, or its ``pegasus_root_wf_uuid`` is: a hierarchical run's
+    sub-workflow jobs carry their own wf_uuid but the root's root_wf_uuid, and
+    a hold on one of them is still the root run's problem. Reading the
+    queue-wide list instead put one run's hold on every run's page, finished
+    runs included.
+    """
+    if not wf_uuid or status in _ENDED_STATUSES:
+        return []
+    return [
+        str(entry.get("reason") or "")
+        for entry in demand.get("held") or []
+        if wf_uuid in (entry.get("wf_uuid"), entry.get("root_wf_uuid"))
+    ]
+
+
+async def run_hold_cards(
+    run_dir: str, status: str | None
+) -> list[dict[str, Any]]:
+    """Hold cards for one run, from the cached condor snapshot.
+
+    Best-effort: a queue that can't be reached, or a run directory without a
+    braindump to say which workflow it is, means no hold cards rather than a
+    failed diagnosis. Rides condor_pool.get_status()'s cache, so the polled
+    diagnosis endpoint issues no condor_q of its own.
+    """
+    if status in _ENDED_STATUSES:
+        return []
+    import os
+
+    from services import condor_pool
+    from services.workflow_scanner import _parse_braindump
+
+    try:
+        braindump = _parse_braindump(os.path.join(run_dir, "braindump.yml"))
+    except Exception:  # noqa: BLE001 — absent or unreadable: no workflow to match
+        return []
+    wf_uuid = braindump.get("wf_uuid") if isinstance(braindump, dict) else None
+    if not wf_uuid:
+        return []
+    try:
+        snapshot = await condor_pool.get_status()
+    except Exception as e:  # noqa: BLE001 — diagnosis is best-effort
+        log.debug("diagnosis_hold_lookup_failed", run_dir=run_dir, error=str(e))
+        return []
+    demand = snapshot.get("demand") or {}
+    return diagnose_holds(held_reasons_for_run(demand, str(wf_uuid), status))

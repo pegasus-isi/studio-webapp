@@ -153,9 +153,12 @@ async def list_workflows() -> WorkflowListResponse:
             failed_jobs=detail.get("failed_jobs", 0),
             running_jobs=detail.get("running_jobs", 0),
             queued_jobs=detail.get("queued_jobs", 0),
+            unfinished_jobs=detail.get("unfinished_jobs", 0),
             exec_site=detail.get("exec_site"),
             created_at=run.get("timestamp") or "",
             updated_at="",
+            submitted_by=run.get("submitted_by"),
+            agent=run.get("agent"),
         )
         workflows.append(wf)
 
@@ -685,6 +688,10 @@ async def plan_workflow(
     output_dir = plan_output_dir(project_dir, req.output_site)
     if output_dir:
         cmd += ["--output-dir", output_dir]
+    # Marks the run as Studio's, not an assistant's (services/run_origin.py).
+    from services.run_origin import studio_plan_args
+
+    cmd += studio_plan_args()
     cmd.append(wf_file)
 
     try:
@@ -1119,7 +1126,9 @@ def _derive_workflow_status(nodes: list[dict]) -> str | None:
         return None
     if statuses & {"pending", "queued", "running", "held"}:
         return "running"
-    if "failed" in statuses:
+    # "unfinished" is only given to a step once its run has ended, and a run
+    # that ended with steps left over did not succeed.
+    if statuses & {"failed", "unfinished"}:
         return "failed"
     if statuses <= {"succeeded"}:
         return "succeeded"
@@ -1528,23 +1537,32 @@ async def diagnose_run(run_id: str) -> dict:
 
     cards = run_diagnosis.diagnose_jobs(jobs)
 
-    # Hold reasons come from the live queue, which is only meaningful while the
-    # run still has jobs in it. A queue that isn't reachable is not an error
-    # here — it just means no hold information to add.
-    try:
-        from services import condor_pool
-
-        # get_status() is cached, so this rides the snapshot the dashboard and
-        # Resources page already refresh rather than issuing its own condor_q.
-        status = await condor_pool.get_status()
-        demand = status.get("demand") or {}
-        cards.extend(
-            run_diagnosis.diagnose_holds(demand.get("held_reasons") or [])
-        )
-    except Exception as e:  # noqa: BLE001 — diagnosis is best-effort
-        log.debug("diagnosis_hold_lookup_failed", run_id=run_id, error=str(e))
+    # Hold reasons come from the live queue, scoped to this run's own jobs and
+    # only while it is still going (#691): the queue-wide list put another
+    # run's hold on this page, finished or not.
+    detail = await get_workflow_detail(run_dir)
+    cards.extend(
+        await run_diagnosis.run_hold_cards(run_dir, detail.get("status"))
+    )
 
     return {"run_id": run_id, "cards": cards, "total": len(cards)}
+
+
+@router.get("/{run_id}/waiting")
+async def explain_waiting(run_id: str) -> dict:
+    """Why this run's jobs are held or idle, from pegasus-monitor (#662).
+
+    Unlike `/diagnosis` this starts a process (`pegasus-monitor --json`, which
+    queries HTCondor), so it is for a user asking, not for polling: nothing
+    should call it on a timer. It always answers 200; `state` says whether the
+    tool is present (`unavailable`), the run is too young to have recorded
+    anything (`starting`), or the answer is in `held` and `idle` (`ok`).
+    """
+    from services import native_monitor
+
+    run_dir = await _resolve_run_dir(run_id)
+    result = await native_monitor.explain(run_dir)
+    return {"run_id": run_id, **result}
 
 
 @router.post("/{run_id}/cancel")

@@ -101,6 +101,54 @@ def test_queue_counts_and_requests():
     assert demand["held_reasons"] == ["No matching resources"]
 
 
+def test_queue_leaves_out_schedd_side_universes():
+    # An annex's bookkeeping job (local universe, deferred to the end of the
+    # lease) and DAGMan (scheduler universe) never take a pool slot. Counted,
+    # the annex job read as a step waiting an hour beside 78 free CPUs (#698).
+    now = 1_000_000.0
+    demand = condor_pool.summarize_queue(
+        [
+            _job(JobUniverse=12, QDate=996_000,
+                 Cmd="/usr/libexec/condor/annex/annex-local-universe.py"),
+            _job(JobUniverse=7, JobStatus=2, pegasus_wf_uuid="wf-1"),
+            _job(JobUniverse=12, JobStatus=5, HoldReason="local hold"),
+            _job(JobUniverse=5, QDate=999_700, pegasus_wf_uuid="wf-1"),
+        ],
+        now=now,
+    )
+    assert demand["total_jobs"] == 4
+    assert demand["idle_jobs"] == 1
+    assert demand["running_jobs"] == 0
+    assert demand["held_jobs"] == 0
+    assert demand["held_reasons"] == []
+    assert demand["idle_cpus_requested"] == 1
+    assert demand["oldest_idle_seconds"] == 300
+    assert demand["by_workflow"]["wf-1"]["running_jobs"] == 0
+    assert demand["by_workflow"]["wf-1"]["idle_jobs"] == 1
+
+
+def test_queue_keeps_each_hold_with_its_workflow():
+    # The queue-wide held_reasons cannot say whose hold it is; "held" can, and
+    # is what anything about a single run filters (#691).
+    demand = condor_pool.summarize_queue([
+        _job(JobStatus=5, HoldReason="user hold", pegasus_wf_uuid="a",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="user hold", pegasus_wf_uuid="a",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="memory", pegasus_wf_uuid="sub",
+             pegasus_root_wf_uuid="a"),
+        _job(JobStatus=5, HoldReason="memory", pegasus_wf_uuid="b",
+             pegasus_root_wf_uuid="b"),
+        _job(JobStatus=5, HoldReason="not pegasus"),
+    ])
+    assert demand["held"] == [
+        {"wf_uuid": "a", "root_wf_uuid": "a", "reason": "user hold"},
+        {"wf_uuid": "sub", "root_wf_uuid": "a", "reason": "memory"},
+        {"wf_uuid": "b", "root_wf_uuid": "b", "reason": "memory"},
+        {"wf_uuid": None, "root_wf_uuid": None, "reason": "not pegasus"},
+    ]
+
+
 def test_queue_groups_by_pegasus_workflow():
     demand = condor_pool.summarize_queue(
         [
@@ -115,6 +163,36 @@ def test_queue_groups_by_pegasus_workflow():
     assert wf["name"] == "csv_summary"
     assert wf["idle_jobs"] == 1
     assert wf["running_jobs"] == 1
+
+
+def test_queue_ignores_removed_and_completed_workflow_jobs():
+    # A removed run's jobs linger in the schedd as Removed (3) / Completed (4)
+    # while the DAG is torn down; they are not waiting work (#695).
+    demand = condor_pool.summarize_queue(
+        [
+            _job(pegasus_wf_uuid="wf-gone", pegasus_wf_name="held", JobStatus=3),
+            _job(pegasus_wf_uuid="wf-gone", pegasus_wf_name="held", JobStatus=4),
+        ],
+        now=100.0,
+    )
+    assert demand["by_workflow"] == {}
+    assert demand["total_jobs"] == 2
+    assert demand["idle_jobs"] == demand["running_jobs"] == demand["held_jobs"] == 0
+
+
+def test_queue_workflow_with_idle_and_removed_jobs():
+    demand = condor_pool.summarize_queue(
+        [
+            _job(pegasus_wf_uuid="wf-1", pegasus_wf_name="mixed"),
+            _job(pegasus_wf_uuid="wf-1", pegasus_wf_name="mixed", JobStatus=3),
+        ],
+        now=100.0,
+    )
+    assert list(demand["by_workflow"]) == ["wf-1"]
+    wf = demand["by_workflow"]["wf-1"]
+    assert wf["idle_jobs"] == 1
+    assert wf["running_jobs"] == 0
+    assert wf["held_jobs"] == 0
 
 
 # --- pressure ---

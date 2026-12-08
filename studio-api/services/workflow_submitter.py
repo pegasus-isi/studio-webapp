@@ -65,6 +65,10 @@ async def submit_workflow(
     output_dir = plan_output_dir(workflow_dir, output_site)
     if output_dir:
         cmd += ["--output-dir", output_dir]
+    # Marks the run as Studio's, not an assistant's (services/run_origin.py).
+    from services.run_origin import studio_plan_args
+
+    cmd += studio_plan_args()
     cmd.append(wf_file)
 
     try:
@@ -93,8 +97,8 @@ async def submit_workflow(
                 run_dir=run_dir,
                 site=site,
             )
-            # The integrated pegasus-monitord writes workflow-events.jsonl on
-            # its own, so there's no separate monitor to start here.
+            # No monitor to start here: pegasus-monitord fills the run's
+            # stampede DB, and that is what the status views read.
             return {
                 "status": "submitted",
                 "run_dir": run_dir or "",

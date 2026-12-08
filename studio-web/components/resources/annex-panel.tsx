@@ -52,12 +52,13 @@ import {
   type NodeType,
 } from "@/lib/annex-presets";
 import { CARD, FIELD, HINT, LABEL, StatusCard, type Tone } from "@/components/resources/status-card";
-import { cn, formatDuration } from "@/lib/utils";
+import { AnnexNodes, gb } from "@/components/resources/annex-nodes";
+import { cn, formatAge, formatDuration } from "@/lib/utils";
 import { HelpPopover } from "@/components/ui/help-popover";
 
-type StepState = "done" | "current" | "todo";
+export type StepState = "done" | "current" | "todo";
 
-function Step({
+export function Step({
   n,
   state,
   title,
@@ -95,7 +96,7 @@ function Step({
 }
 
 /** A command block with a copy button. */
-function Cmd({ children }: { children: string }) {
+export function Cmd({ children }: { children: string }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -124,6 +125,8 @@ function Cmd({ children }: { children: string }) {
   );
 }
 
+
+const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((t, x) => t + f(x), 0);
 
 const FORM_KEY = "studio.annex.cluster";
 
@@ -168,9 +171,16 @@ function verdict(a: AnnexStatus): { tone: Tone | "error"; headline: string; deta
     return {
       tone: "ok",
       headline: `Your own nodes are up: ${a.nodes} node${a.nodes === 1 ? "" : "s"}, ${a.busy_cpus} of ${a.total_cpus} processors busy.`,
+      // Steps first, then the nodes' clock, as two sentences: joined, "the
+      // oldest of them retires" read as the steps retiring, and "0 of your 0
+      // queued steps" is what the card said between runs.
       detail:
-        `${j.running} of your ${j.total} queued step${j.total === 1 ? "" : "s"} ${j.running === 1 ? "is" : "are"} running` +
-        (left != null ? `; the oldest of them retires in ${formatDuration(left)}.` : ".") +
+        (j.total === 0
+          ? "None of your steps are queued."
+          : `${j.running} of your ${j.total} queued step${j.total === 1 ? "" : "s"} ${j.running === 1 ? "is" : "are"} running.`) +
+        (left != null
+          ? ` Your ${a.nodes === 1 ? "node retires" : "oldest node retires"} in ${formatDuration(left)}.`
+          : "") +
         ((a.untracked_nodes ?? 0) > 0
           ? ` ${a.untracked_nodes} node${a.untracked_nodes === 1 ? " comes" : "s come"} from a setup file whose request was closed, and may not run your steps; make a new setup file for the next nodes.`
           : ""),
@@ -271,6 +281,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
   const waiting = annex.jobs?.idle ?? 0;
   // Leftover requests no node is left to end: granted-and-retired, or held.
   const leftovers = (annex.requests?.retired ?? 0) + (annex.requests?.held ?? 0);
+  const nodeList = annex.node_list ?? [];
 
   // Studio sees the queue, the request and the nodes; it cannot see the
   // upload or the sbatch. "Create" itself makes a pending request, so the
@@ -332,22 +343,43 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
         stats={
           annex.available && (live || (annex.requests?.retired ?? 0) > 0)
             ? [
-                { label: "Nodes", value: annex.nodes ?? 0 },
-                { label: "CPUs busy / total", value: `${annex.busy_cpus ?? 0} / ${annex.total_cpus ?? 0}` },
+                // All "in use / total", one sense for every figure (#719 had
+                // CPUs busy, memory in use and disk free side by side). The
+                // node count is in the headline, so it is not repeated here.
+                { label: "Processors in use", value: `${annex.busy_cpus ?? 0} / ${annex.total_cpus ?? 0}` },
                 ...((annex.total_gpus ?? 0) > 0
-                  ? [{ label: "GPUs busy / total", value: `${annex.busy_gpus ?? 0} / ${annex.total_gpus}` }]
+                  ? [{ label: "GPUs in use", value: `${annex.busy_gpus ?? 0} / ${annex.total_gpus}` }]
                   : []),
-                {
-                  label: (annex.requests?.untracked ?? 0) > 0 ? "Requests waiting / up / done (+ closed)" : "Requests waiting / up / done",
-                  value:
-                    `${annex.requests?.pending ?? 0} / ${annex.requests?.active ?? 0} / ${annex.requests?.retired ?? 0}` +
-                    ((annex.requests?.untracked ?? 0) > 0 ? ` + ${annex.requests?.untracked}` : ""),
-                },
-                { label: "Your steps running / queued", value: `${annex.jobs?.running ?? 0} / ${annex.jobs?.total ?? 0}` },
+                ...(nodeList.length > 0
+                  ? [
+                      {
+                        label: "Memory in use",
+                        value: `${gb(sum(nodeList, (n) => n.busy_memory_mb))} / ${gb(sum(nodeList, (n) => n.memory_mb))}`,
+                      },
+                      {
+                        label: "Disk in use",
+                        value: `${gb(sum(nodeList, (n) => Math.max(0, n.disk_mb - n.free_disk_mb)))} / ${gb(sum(nodeList, (n) => n.disk_mb))}`,
+                      },
+                    ]
+                  : []),
+                { label: "Steps running / queued", value: `${annex.jobs?.running ?? 0} / ${annex.jobs?.total ?? 0}` },
+                // Requests matter only while one is waiting, held or closed
+                // under running nodes; "0 / 1 / 0" otherwise read as jargon.
+                ...((annex.requests?.pending ?? 0) + (annex.requests?.held ?? 0) + (annex.requests?.untracked ?? 0) > 0
+                  ? [
+                      {
+                        label: (annex.requests?.untracked ?? 0) > 0 ? "Requests waiting / up / done (+ closed)" : "Requests waiting / up / done",
+                        value:
+                          `${annex.requests?.pending ?? 0} / ${annex.requests?.active ?? 0} / ${annex.requests?.retired ?? 0}` +
+                          ((annex.requests?.untracked ?? 0) > 0 ? ` + ${annex.requests?.untracked}` : ""),
+                      },
+                    ]
+                  : []),
               ]
             : undefined
         }
       >
+        <AnnexNodes nodes={annex.node_list} />
         {close.isError && (
           <p className="mt-2 text-xs text-red-600 dark:text-rose-400">
             Couldn&apos;t close the requests: {(close.error as Error).message}
@@ -482,7 +514,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
                   )}
                   {bundle && (
                     <span className="text-xs text-fgsubtle">
-                      made {formatDuration(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
+                      made {formatAge(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
                     </span>
                   )}
                 </div>

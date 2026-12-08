@@ -91,7 +91,15 @@ export function StatusCard({
       {stats && stats.length > 0 && (
         <dl
           className={cn(
-            "grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4 sm:grid-cols-4",
+            "grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4",
+            // One row on a wide screen for up to five figures (the own-nodes
+            // card has five with a GPU node, #719); six read as two rows of
+            // three rather than four and two.
+            stats.length === 5
+              ? "sm:grid-cols-3 lg:grid-cols-5"
+              : stats.length >= 6
+                ? "sm:grid-cols-3"
+                : "sm:grid-cols-4",
             headline && "border-t border-line"
           )}
         >

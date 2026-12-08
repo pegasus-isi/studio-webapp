@@ -34,9 +34,11 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import io
 import os
 import re
 import shutil
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -132,6 +134,23 @@ def _num(value: Any) -> int:
         return 0
 
 
+def _request_id(ad: dict[str, Any]) -> str:
+    """A request job's id, as its nodes advertise it.
+
+    ``htcondor annex create`` writes ``hpc_annex_request_id = GlobalJobId``,
+    an expression, and ``condor_q -json`` prints expressions unevaluated, as
+    ``"/Expr(GlobalJobId)/"``. Its nodes carry the evaluated value
+    (``ap#123.0#1796501885``), so the raw attribute never matched one and
+    every node was reported as coming from a closed request, telling the
+    user to make a new setup file while that node ran their steps. The
+    query asks for GlobalJobId as well, and it stands in for the expression.
+    """
+    raw = ad.get("hpc_annex_request_id")
+    if isinstance(raw, str) and not raw.startswith("/Expr("):
+        return raw
+    return str(ad.get("globaljobid") or raw or "")
+
+
 def summarize(
     name: str,
     requests: list[dict[str, Any]],
@@ -145,7 +164,7 @@ def summarize(
     hold_reason: str | None = None
     for ad in requests:
         ad = _lower_keys(ad)
-        rid = str(ad.get("hpc_annex_request_id", ""))
+        rid = _request_id(ad)
         state = _state(ad.get("jobstatus"))
         if state in (3, 4):
             # Removed or completed: on its way out of the queue, and not a
@@ -168,6 +187,7 @@ def summarize(
     # from a fresh setup file ran the same step in 14 seconds. So it counts
     # toward capacity but not as an active request, and is reported apart.
     known = set(by_request)
+    node_list: list[dict[str, Any]] = []
     oldest_start: int | None = None
     oldest_stop: int | None = None
     for ad in slots:
@@ -191,6 +211,7 @@ def summarize(
             agg["total_gpus"] += _num(ad.get("totalslotgpus"))
             gpu_children = ad.get("childgpus") or []
             agg["busy_gpus"] += sum(_num(g) for g in gpu_children) if isinstance(gpu_children, list) else 0
+            node_list.append(_node(ad, untracked=rid not in known))
         start = ad.get("daemonstarttime")
         if isinstance(start, (int, float)) and (oldest_start is None or start < oldest_start):
             oldest_start = int(start)
@@ -250,6 +271,52 @@ def summarize(
         "jobs": {"total": len(jobs), "running": running, "idle": idle, "held": held},
         "oldest_started_at": oldest_start,
         "oldest_retires_at": oldest_stop,
+        "node_list": sorted(node_list, key=lambda n: n["name"]),
+    }
+
+
+def _sum(value: Any) -> int:
+    return sum(_num(v) for v in value) if isinstance(value, list) else 0
+
+
+def _address(my_address: Any) -> str | None:
+    """The address a node connects from, out of its sinful string
+    (<1.2.3.4:5?addrs=1.2.3.4-5+[v6]-5&...>): the first IPv4 in addrs, which
+    for a VM behind NAT is the public one, or the host part otherwise."""
+    text = str(my_address or "")
+    m = re.search(r"addrs=([0-9.]+)-", text) or re.match(r"<([0-9.]+):", text)
+    return m.group(1) if m else None
+
+
+def _node(ad: dict[str, Any], *, untracked: bool) -> dict[str, Any]:
+    """One node of the annex, from its partitionable slot (keys lowered).
+
+    What a user needs to tell their nodes apart and to see why one takes no
+    work: a step asks for 5 GB of disk and often 2 to 4 GB of memory, and a
+    node that cannot hold that never gets one, without a word (#704).
+    """
+    name = str(ad.get("machine") or str(ad.get("name") or "").split("@")[-1] or "?")
+    start = ad.get("daemonstarttime")
+    stop = ad.get("daemonstoptime")
+    return {
+        "name": name,
+        "os": str(ad.get("opsysandver") or "") or None,
+        "arch": str(ad.get("arch") or "") or None,
+        "address": _address(ad.get("myaddress")),
+        "cpus": _num(ad.get("totalslotcpus")),
+        "busy_cpus": _sum(ad.get("childcpus")),
+        "gpus": _num(ad.get("totalslotgpus")),
+        "busy_gpus": _sum(ad.get("childgpus")),
+        "memory_mb": _num(ad.get("totalslotmemory")),
+        "busy_memory_mb": _sum(ad.get("childmemory")),
+        # Disk is KiB: the slot's total, and what no step has claimed.
+        "disk_mb": _num(ad.get("totalslotdisk")) // 1024,
+        "free_disk_mb": _num(ad.get("disk")) // 1024,
+        "apptainer": bool(ad.get("hassingularity")),
+        "steps": _num(ad.get("numdynamicslots")),
+        "started_at": int(start) if isinstance(start, (int, float)) else None,
+        "retires_at": int(stop) if isinstance(stop, (int, float)) else None,
+        "untracked": untracked,
     }
 
 
@@ -293,6 +360,44 @@ def current_bundle() -> dict[str, Any] | None:
         "size": st.st_size,
         "created_at": int(st.st_mtime),
     }
+
+
+# The script that turns a VM into a node of the annex (#704). Shipped beside
+# this module rather than inlined, so it can be read and checked as shell.
+VM_JOIN_SCRIPT = Path(__file__).with_name("annex_vm_join.sh")
+
+
+def vm_bundle(bundle: dict[str, Any]) -> tuple[str, bytes]:
+    """The setup file for a VM: the current bundle plus ``vm-join.sh``.
+
+    The bundle `htcondor annex create` makes is meant for a Slurm job, but
+    its ``hpc.slurm`` starts the node directly when there is no Slurm, so a
+    VM can use the same files; vm-join.sh installs them as a service and
+    fixes what a VM needs that a batch job does not (#704). Built on each
+    download from the current bundle, so it always carries that file's
+    token and request, and nothing new is stored. A few tens of KB.
+
+    Raises ValueError if the bundle is not one directory's worth of files.
+    """
+    src = Path(bundle["path"])
+    out = io.BytesIO()
+    with tarfile.open(src) as tin, tarfile.open(fileobj=out, mode="w") as tout:
+        members = tin.getmembers()
+        tops = {m.name.split("/", 1)[0] for m in members}
+        if len(tops) != 1:
+            raise ValueError(f"unexpected setup file layout in {src.name}")
+        top = tops.pop()
+        for m in members:
+            if m.name == f"{top}/vm-join.sh":
+                continue
+            tout.addfile(m, tin.extractfile(m) if m.isfile() else None)
+        script = VM_JOIN_SCRIPT.read_bytes()
+        info = tarfile.TarInfo(f"{top}/vm-join.sh")
+        info.size = len(script)
+        info.mode = 0o755
+        info.mtime = int(time.time())
+        tout.addfile(info, io.BytesIO(script))
+    return f"{src.stem}-vm.tar", out.getvalue()
 
 
 async def _run_text(
@@ -534,14 +639,18 @@ async def _query(name: str, collector: str) -> dict[str, Any]:
         _run_json([
             "condor_q", "-json",
             "-constraint", f"hpc_annex_name == {quoted}",
-            "-attributes", "JobStatus,HoldReason,Iwd,hpc_annex_request_id,hpc_annex_name",
+            "-attributes",
+            "JobStatus,HoldReason,Iwd,hpc_annex_request_id,hpc_annex_name,GlobalJobId",
         ]),
         _run_json([
             "condor_status", "-json", "-pool", collector,
             "-constraint", f"AnnexName == {quoted}",
             "-attributes",
             "Name,PartitionableSlot,TotalSlotCpus,ChildCpus,TotalSlotGPUs,ChildGPUs,"
-            "DaemonStartTime,DaemonStopTime,hpc_annex_request_id",
+            "DaemonStartTime,DaemonStopTime,hpc_annex_request_id,"
+            # Per-node details for the node list (#713).
+            "Machine,OpSysAndVer,Arch,TotalSlotMemory,ChildMemory,TotalSlotDisk,Disk,"
+            "HasSingularity,NumDynamicSlots,MyAddress",
         ]),
         _run_json([
             "condor_q", "-json",
