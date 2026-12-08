@@ -1,5 +1,6 @@
-"""Redaction: pure functions, no I/O (identifiers and $HOME are read from the
-environment when not passed).
+"""Redaction: pure functions apart from two reads (identifiers and $HOME come
+from the environment when not passed; the literal secrets below come from the
+environment and a few small files, cached for a couple of seconds).
 
 ``text`` caps a string FIRST (so the regexes never run over an unbounded
 input), then replaces secrets, emails, IP addresses, absolute ``$HOME`` paths
@@ -9,6 +10,11 @@ text changes nothing, so the export can re-apply it safely.
 Known limits (documented, not fixed): regexes miss secrets with no
 recognisable shape (a bare random password), and IPv4 matching also hits
 four-part version strings. The export's leak scan is the last line.
+
+Studio's own secrets (``STUDY_SALT``, the export key, the internal secret, the
+research token files, the OpenCode password …) are also replaced literally,
+wherever they appear: a participant who runs ``env`` or ``cat`` on one must not
+put it in the event log, whatever shape it has.
 """
 
 from __future__ import annotations
@@ -18,6 +24,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import time
 from typing import Any, Iterable
 
 REDACTED = "[REDACTED]"
@@ -68,6 +76,45 @@ _ASSIGN_RE = re.compile(
     r"(?i)\b([\w.-]*(?:password|passwd|secret|token|api[_-]?key)[\w.-]*[\"']?\s*[:=]\s*)"
     r"([\"'])([^\"'\n]{1,512})\2"
 )
+#: Unquoted ``NAME=value`` / ``name: value`` (env dumps, .env files, YAML).
+#: Unlike the quoted form this one cannot see where the value ends, so it only
+#: fires on values that look like a secret: 6+ chars holding a letter AND a
+#: digit, no code punctuation, ending at whitespace/quote/separator. That keeps
+#: ``input_tokens: 42``, ``token_count = 3``, ``password = None`` and
+#: ``api_key = os.environ[...]`` intact while catching ``password: hunter2``
+#: and every generated token. Name parts are bounded ({0,64}) so a long run of
+#: ``a.a.a.…`` cannot make this quadratic.
+_ASSIGN_BARE_RE = re.compile(
+    r"(?i)\b([\w.-]{0,64}(?:password|passwd|passphrase|secret|token|salt|api[_-]?key|_key)"
+    r"[\w.-]{0,64}[\"']?\s*[:=][ \t]*)"
+    r"(?![\"'])([^\s\"'#,;&(){}\[\]<>]{6,512})(?=[\s\"',;#&]|$)"
+)
+#: ``--token VALUE`` / ``--password=VALUE`` on a command line. The flag name
+#: must END in the secret word, so ``--token-file PATH`` is left alone; the
+#: value must not look like the next flag.
+_FLAG_RE = re.compile(
+    r"(?i)(?<![\w-])(--?(?:[A-Za-z0-9]+[-_]){0,6}"
+    r"(?:password|passwd|passphrase|secret|token|api[-_]?key)(?:[ \t]+|=))"
+    r"(?![\"']?\[REDACTED\])([\"']?)([^\s\"'-][^\s\"']{3,511})\2"
+)
+_HAS_LETTER_RE = re.compile(r"[A-Za-z]")
+_HAS_DIGIT_RE = re.compile(r"[0-9]")
+
+
+def _bare_value_is_secret(value: str) -> bool:
+    return bool(_HAS_LETTER_RE.search(value) and _HAS_DIGIT_RE.search(value))
+
+
+def _sub_bare_assign(m: re.Match[str]) -> str:
+    if not _bare_value_is_secret(m.group(2)):
+        return m.group(0)
+    return f"{m.group(1)}{REDACTED}"
+
+
+def _has_bare_assign(s: str) -> bool:
+    return any(_bare_value_is_secret(m.group(2)) for m in _ASSIGN_BARE_RE.finditer(s))
+
+
 _URL_CRED_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@]+:[^/\s@]+@")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
 _IPV4_RE = re.compile(
@@ -116,7 +163,92 @@ def _ident_re(idents: tuple[str, ...]) -> re.Pattern[str] | None:
     if not idents:
         return None
     alts = "|".join(re.escape(i) for i in sorted(idents, key=len, reverse=True))
-    return re.compile(rf"(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])")
+    # Case-insensitive: "Alice-Rawname" in a message or a file name is the
+    # same person as JUPYTERHUB_USER=alice-rawname.
+    return re.compile(rf"(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])", re.IGNORECASE)
+
+
+# --- literal secrets ------------------------------------------------------------
+
+#: Studio's own secrets, by environment variable. Values shorter than
+#: _LITERAL_MIN are skipped: replacing a 3-letter test salt everywhere would
+#: destroy text for nothing (and a real secret is never that short).
+LITERAL_SECRET_ENV = (
+    "STUDY_SALT", "STUDY_EXPORT_KEY", "STUDIO_INTERNAL_SECRET", "STUDIO_SECRET_KEY",
+    "STUDIO_AUTH_TOKEN", "JUPYTERHUB_API_TOKEN",
+)
+#: ...and by file under the research root (salt, export key, endpoint tokens).
+LITERAL_SECRET_FILES = ("salt", "export.key", ".ingest-token", ".export-token")
+_LITERAL_MIN = 8
+_LITERAL_TTL_S = 2.0
+_LITERAL_FILE_MAX = 4096
+#: (cache key, monotonic time, values). Replaced whole, never mutated, so the
+#: events writer thread and request threads can share it without a lock.
+_literal_cache: tuple[Any, float, tuple[str, ...]] | None = None
+
+
+def _read_secret_file(path: str) -> str:
+    """The stripped contents of a small regular file, or "" — never raises,
+    never blocks: O_NONBLOCK|O_NOFOLLOW, so a FIFO or a symlink planted under
+    ~/.studio cannot hang the writer thread or redirect the read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_CLOEXEC", 0))
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        return os.read(fd, _LITERAL_FILE_MAX).decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def _literal_secrets() -> tuple[str, ...]:
+    """Current values of Studio's own secrets (>= 8 chars), longest first.
+
+    Read lazily and cached for _LITERAL_TTL_S, keyed on $HOME and the env
+    values so a changed environment is seen at once; a file created later
+    (the salt on first use) is seen within the TTL. Never raises."""
+    global _literal_cache
+    try:
+        home = os.environ.get("HOME") or ""
+        envs = tuple(os.environ.get(n) or "" for n in LITERAL_SECRET_ENV)
+        key = (home, envs)
+        now = time.monotonic()
+        cached = _literal_cache
+        if cached is not None and cached[0] == key and now - cached[1] < _LITERAL_TTL_S:
+            return cached[2]
+        values = {v.strip() for v in envs}
+        try:
+            from . import config
+
+            root = config.research_root()
+        except Exception:  # noqa: BLE001
+            root = os.path.join(home or "/tmp", ".studio", "research")
+        for name in LITERAL_SECRET_FILES:
+            values.add(_read_secret_file(os.path.join(root, name)))
+        if home:
+            values.add(_read_secret_file(os.path.join(home, ".studio", "opencode-password")))
+        out = tuple(sorted((v for v in values if len(v) >= _LITERAL_MIN), key=len, reverse=True))
+        _literal_cache = (key, now, out)
+        return out
+    except Exception:  # noqa: BLE001 — redaction must never fail on this
+        return ()
+
+
+@functools.lru_cache(maxsize=16)
+def _literal_re(values: tuple[str, ...]) -> re.Pattern[str] | None:
+    if not values:
+        return None
+    return re.compile("|".join(re.escape(v) for v in values))
+
+
+def _reset_for_tests() -> None:
+    global _literal_cache
+    _literal_cache = None
 
 
 def _default_identifiers() -> tuple[str, ...]:
@@ -162,10 +294,17 @@ def text(
     if not s:
         return s
     s = _PEM_RE.sub(REDACTED, s)
+    # Literal values first: a salt or token may contain something another
+    # pattern would rewrite (an @, a path), and then it would no longer match.
+    lre = _literal_re(_literal_secrets())
+    if lre is not None:
+        s = lre.sub(REDACTED, s)
     for rx in _SECRET_RES:
         s = rx.sub(REDACTED, s)
     s = _BEARER_RE.sub(lambda m: f"{m.group(1)} {REDACTED}", s)
     s = _ASSIGN_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}{m.group(2)}", s)
+    s = _FLAG_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{REDACTED}{m.group(2)}", s)
+    s = _ASSIGN_BARE_RE.sub(_sub_bare_assign, s)
     s = _URL_CRED_RE.sub(lambda m: f"{m.group(1)}{REDACTED}@", s)
     s = _EMAIL_RE.sub(REDACTED, s)
     s = _IPV4_RE.sub(REDACTED, s)
@@ -173,6 +312,13 @@ def text(
     hre = _home_re(tuple(_home_paths()))
     if hre is not None:
         s = hre.sub("~", s)
+    return rewrite_identifiers(s, identifiers)
+
+
+def rewrite_identifiers(s: str, identifiers: Iterable[str] | None = None) -> str:
+    """Only the raw-identifier → <user> rewrite (no other pattern): for file
+    names, where the secret/home patterns have nothing to find and the result
+    must stay a usable relative path."""
     idents = tuple(sorted(identifiers)) if identifiers is not None else _default_identifiers()
     idents = tuple(i for i in idents if i and len(i) >= 3)
     ire = _ident_re(idents)
@@ -233,10 +379,7 @@ def path(p: str) -> str:
         if p.startswith(h + "/"):
             p = "~" + p[len(h):]
             break
-    ire = _ident_re(tuple(i for i in _default_identifiers() if len(i) >= 3))
-    if ire is not None:
-        p = ire.sub(USER_TOKEN, p)
-    return p
+    return rewrite_identifiers(p)
 
 
 def digest(s: str | bytes) -> dict[str, Any]:
@@ -288,7 +431,14 @@ def find_leaks(s: str, identifiers: Iterable[str], home: str) -> list[str]:
         found.append("home")
     if _EMAIL_RE.search(s):
         found.append("email")
-    if _PEM_RE.search(s) or any(rx.search(s) for rx in _SECRET_RES):
+    lre = _literal_re(_literal_secrets())
+    if (
+        _PEM_RE.search(s)
+        or any(rx.search(s) for rx in _SECRET_RES)
+        or (lre is not None and lre.search(s))
+        or _FLAG_RE.search(s)
+        or _has_bare_assign(s)
+    ):
         found.append("secret")
     return found
 

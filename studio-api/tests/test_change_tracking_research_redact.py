@@ -85,8 +85,18 @@ def test_raw_identifiers_become_user_token():
     out = redact.text(f"/data/{RAW_USER}/x and {RAW_USER}'s notes", identifiers=[RAW_USER])
     assert RAW_USER not in out
     assert out.count(redact.USER_TOKEN) == 2
-    # Whole word, case-sensitive: a different word that merely contains it stays.
-    assert redact.text("Alice-Rawname", identifiers=[RAW_USER]) == "Alice-Rawname"
+    # Whole word: a different word that merely contains it stays.
+    assert redact.text("alice-rawnames x_alice-rawname", identifiers=[RAW_USER]) \
+        == "alice-rawnames x_alice-rawname"
+
+
+def test_identifiers_match_case_insensitively(research_home):
+    """The same person, however the name is capitalised; find_leaks agrees."""
+    for variant in ("Alice-Rawname", "ALICE-RAWNAME", "alice-RawName"):
+        out = redact.text(f"notes by {variant}.", identifiers=[RAW_USER])
+        assert out == f"notes by {redact.USER_TOKEN}.", (variant, out)
+        assert redact.find_leaks(f"by {variant}", [RAW_USER], str(research_home)) == ["identifier"]
+    assert redact.path(f"{RAW_USER.upper()}/x.py") == f"{redact.USER_TOKEN}/x.py"
 
 
 def test_payload_uses_the_process_identifiers(research_home):
@@ -245,3 +255,102 @@ def test_find_leaks(research_home):
     # What redact.text produced is, by construction, leak-free.
     assert redact.find_leaks(redact.text(f"{RAW_USER} {EMAIL} {home}/x {AWS_KEY}",
                                          identifiers=[RAW_USER]), [RAW_USER], home) == []
+
+
+# --------------------------------------------------------------------------- unquoted secrets
+
+
+# (text, the value that must disappear)
+UNQUOTED = [
+    ("STUDY_SALT=4f9a8c7e6d5b4a3928171605", "4f9a8c7e6d5b4a3928171605"),
+    ("export JUPYTERHUB_API_TOKEN=0a1b2c3d4e5f60718293a4b5c6d7e8f9", "0a1b2c3d4e5f60718293a4b5c6d7e8f9"),
+    ("password: hunter2", "hunter2"),
+    ("db:\n  password: hunter2  # dev only", "hunter2"),
+    ("STUDIO_AUTH_TOKEN=Zk3qPw9xLm2v && run", "Zk3qPw9xLm2v"),
+    ('"api_key": k9f8e7d6c5b4a,', "k9f8e7d6c5b4a"),
+    ("https://h/x?token=abc123def456&y=1", "abc123def456"),
+    ("curl --token abcdefgh1234 https://h", "abcdefgh1234"),
+    ("tool --password=hunter --verbose", "hunter"),
+    ("app --api-key 'qwertyuiop' run", "qwertyuiop"),
+]
+
+
+@pytest.mark.parametrize("text,secret", UNQUOTED, ids=[t[0][:24] for t in UNQUOTED])
+def test_unquoted_assignments_and_cli_flags_are_redacted_and_flagged(text, secret, research_home):
+    out = redact.text(text, identifiers=())
+    assert secret not in out, out
+    assert redact.REDACTED in out, out
+    assert "secret" in redact.find_leaks(text, [], str(research_home))
+    # Redacted output is leak-free and stable.
+    assert "secret" not in redact.find_leaks(out, [], str(research_home))
+    assert redact.text(out, identifiers=()) == out
+
+
+# Rule: an unquoted value is a secret only when it has 6+ characters with a
+# letter AND a digit and no code punctuation; flags need a value that is not
+# the next flag. Everything below must come through untouched.
+BENIGN = [
+    "input_tokens: 42",
+    '{"input_tokens": 42, "output_tokens": 1337}',
+    "token_count = 3",
+    "max_tokens=1024",
+    "password = None",
+    "api_key = os.environ['OPENAI_API_KEY']",
+    "token = get_token1(x)",
+    "secret_name: my-secret-volume",
+    "tokenizer = AutoTokenizer.from_pretrained(model2)",
+    "password: [REDACTED]",
+    "--token-file /etc/token.txt",
+    "--token -v",
+    "X-InputTokens: Input tokens (summed over rounds in the link table).",
+]
+
+
+@pytest.mark.parametrize("text", BENIGN)
+def test_ordinary_text_is_not_mangled(text, research_home):
+    assert redact.text(text, identifiers=()) == text
+    assert redact.find_leaks(text, [], str(research_home)) == []
+
+
+def test_literal_studio_secrets_are_redacted_and_flagged(research_home, monkeypatch):
+    """Studio's own secrets have no recognisable shape: their current values
+    are redacted literally, from the environment and from the files."""
+    from services.research import config
+
+    env_value = "Qm7pLiteralSecretValue"   # no pattern would catch this one
+    monkeypatch.setenv("STUDIO_INTERNAL_SECRET", env_value)
+    monkeypatch.setenv("STUDIO_SECRET_KEY", "short")   # < 8 chars: ignored
+    root = research_home / ".studio" / "research"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".export-token").write_text("FileTokenValue_xyz\n")
+    (research_home / ".studio" / "opencode-password").write_text("OpencodePw_Example\n")
+    redact._reset_for_tests()
+    home = str(research_home)
+    for value in (env_value, "FileTokenValue_xyz", "OpencodePw_Example"):
+        text = f"printenv says {value} here"
+        out = redact.text(text, identifiers=())
+        assert value not in out and redact.REDACTED in out, out
+        assert redact.find_leaks(text, [], home) == ["secret"]
+        assert redact.find_leaks(out, [], home) == []
+        assert redact.payload({"m": text})["m"] == out
+    # STUDY_SALT from the fixture env is >= 8 chars: redacted too.
+    assert config.env("STUDY_SALT") not in redact.text(f"salt {config.env('STUDY_SALT')}",
+                                                       identifiers=())
+    assert redact.text("short is fine", identifiers=()) == "short is fine"
+
+
+def test_literal_secret_files_are_read_safely(research_home):
+    """A FIFO or a symlink in place of a token file is skipped, not read:
+    the writer thread must never block on it."""
+    import os
+
+    root = research_home / ".studio" / "research"
+    root.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(root / "salt")
+    target = research_home / "elsewhere.txt"
+    target.write_text("SymlinkedSecretValue1")
+    os.symlink(target, root / ".ingest-token")
+    redact._reset_for_tests()
+    t0 = time.monotonic()
+    assert redact.text("SymlinkedSecretValue1", identifiers=()) == "SymlinkedSecretValue1"
+    assert time.monotonic() - t0 < 2
