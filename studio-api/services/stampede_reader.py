@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import sqlite3
 from typing import Any
+from urllib.parse import unquote
 
 import structlog
 
@@ -428,6 +430,19 @@ def _app_exit_codes(con: sqlite3.Connection) -> dict[Any, int]:
     return out
 
 
+# PegasusLite logs the node it runs on to the job's stderr, which monitord
+# stores URL-encoded in job_instance.stderr_text: "Executing on host
+# <name> IP=<ip>" (the same line monitord itself parses).
+_PEGASUSLITE_HOST = re.compile(r"Executing on host\s*(\S+)")
+
+
+def _pegasuslite_host(stderr_text: Any) -> str | None:
+    if not stderr_text:
+        return None
+    m = _PEGASUSLITE_HOST.search(unquote(str(stderr_text)))
+    return m.group(1) if m else None
+
+
 def _hosts(con: sqlite3.Connection) -> dict[Any, str]:
     """job_instance_id -> the hostname the job last ran on (#556).
 
@@ -437,16 +452,25 @@ def _hosts(con: sqlite3.Connection) -> dict[Any, str]:
     Pegasus's own local jobs. Read separately because older or hand-built
     databases (the tests' among them) have no host table, and missing hosts
     must not cost the rest of the details.
+
+    Kickstart names the host only when the node's address has reverse DNS,
+    and monitord (6.0.0.dev1) then drops the name PegasusLite logged and
+    stores "unknown". A cloud VM behind NAT often has none: one of two
+    FABRIC VMs showed no host for every step (#709). For those, the name
+    comes from PegasusLite's own line in the job's stderr.
     """
     try:
-        return {
-            r["job_instance_id"]: r["hostname"]
-            for r in con.execute(
-                "SELECT ji.job_instance_id, h.hostname FROM job_instance ji "
-                "JOIN host h ON ji.host_id = h.host_id "
-                "WHERE h.hostname IS NOT NULL"
-            )
-        }
+        out: dict[Any, str] = {}
+        for r in con.execute(
+            "SELECT ji.job_instance_id, h.hostname, ji.stderr_text FROM job_instance ji "
+            "LEFT JOIN host h ON ji.host_id = h.host_id"
+        ):
+            name = r["hostname"]
+            if not name or name == "unknown":
+                name = _pegasuslite_host(r["stderr_text"]) or name
+            if name:
+                out[r["job_instance_id"]] = name
+        return out
     except sqlite3.Error:
         return {}
 
