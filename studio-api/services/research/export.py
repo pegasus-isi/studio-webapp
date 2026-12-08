@@ -10,7 +10,7 @@ Output (ProgSnap2 v8 spec, Directory code-state representation)::
 
     OUT/ README.txt  DatasetMetadata.csv  MainTable.csv  X-Export.json
          CodeStates/empty/   CodeStates/<tree[:2]>/<tree>/<project files>
-         LinkTables/X-BotRequest.csv            (with --bot-jsonl)
+         LinkTables/X-Request.csv               (with --bot-jsonl)
          Resources/X-BotRounds.csv              (with --bot-jsonl)
          X-Provenance/<tree[:2]>/<tree>/<path>.csv  (with --include-provenance)
 
@@ -19,15 +19,20 @@ Privacy, in the order it is applied:
 * ids: SubjectID, ProjectID, request and conversation ids are HMAC pseudonyms
   under an export key that is never written into OUT (the same mapping is used
   for bot rows, so the join survives);
-* payload text is redacted again (``redact.payload``) and the raw project name
-  in ``old_project_id`` is pseudonymised; ``--no-text`` reduces text fields to
-  ``{len, sha256}``;
+* payload text is redacted again (``redact.payload``), the raw project name
+  in ``old_project_id`` is pseudonymised, and every raw project name exported
+  is replaced by its pseudonym inside payload strings (paths, tool results,
+  run details); ``--no-text`` reduces text fields to ``{len, sha256}``;
+* file names (CodeStateSection, code-state files) get the identifier rewrite
+  (``<user>``) the event log applies to paths, so the two still match;
 * code states are written from git trees by content (tree-deduplicated, so no
   commit metadata or trailers leave), skipping symlinks, gitlinks, every path
   the tracker ignores (v1 + research globs) and any file with a high-confidence
   secret; text files are redacted in place without changing line numbers;
 * a final leak scan (``redact.find_leaks``) runs over every byte written and
-  every written path. Leaks make the CLI exit 3 unless ``--allow-leaks``.
+  every written path. The export is written into ``OUT.partial`` and renamed to
+  OUT only when the scan passes (or with ``--allow-leaks``): a failed export
+  stays ``OUT.partial`` so nobody mistakes it for a dataset, and the CLI exits 3.
 
 Filesystem safety: OUT must be empty (``--force`` clears only the entries an
 export writes); every file is created with O_CREAT|O_EXCL|O_NOFOLLOW through
@@ -105,7 +110,7 @@ X_COLUMN_DOCS: dict[str, str] = {
     "X-ActorSource": "How X-Actor was established: explicit (the code path that wrote claimed it), "
                      "hook (Jupyter save hook), inferred (time-window inference), none.",
     "X-RequestID": "Pseudonymous id (req_…) of the chat or bot request the event belongs to; "
-                   "the same value appears in LinkTables/X-BotRequest.csv and Resources/X-BotRounds.csv.",
+                   "the same value appears in LinkTables/X-Request.csv and Resources/X-BotRounds.csv.",
     "X-ConversationID": "Pseudonymous id (conv_…) of the chat conversation.",
     "X-ExecutionKind": "For Run.Program rows: notebook-cell (a Jupyter cell execution) or "
                        "chat-command (a shell command run by the chat assistant).",
@@ -120,7 +125,9 @@ X_COLUMN_DOCS: dict[str, str] = {
     "X-EmittedTimestamp": "UTC time the event was handed to the event log (file events are logged "
                           "after their commit, so this is later than ServerTimestamp).",
     "X-StudyID": "Study identifier configured for the deployment (STUDY_ID).",
-    "X-Payload": "Remaining event-specific fields as JSON, after redaction (see Privacy).",
+    "X-Payload": "Remaining event-specific fields as JSON, after redaction (see Privacy). An aborted "
+                 "notebook cell (an earlier cell failed or the kernel was interrupted) has "
+                 "ExecutionResult Error and \"status\": \"aborted\" here.",
     "X-Line": "X-Provenance files: 1-based line number in the final code state.",
     "X-OriginCodeStateID": "X-Provenance files: CodeStateID of the state that introduced the line, "
                            "when that state is part of this export (blank otherwise).",
@@ -159,8 +166,6 @@ X_VALUE_DOCS: dict[str, str] = {
     "EditType X-Restore": "The edit restored the file from an earlier code state "
                           "(see X-RestoreSourceCodeStateID).",
     "EventInitiator X-Unknown": "Studio could not attribute the change to the user or a tool.",
-    "ExecutionResult X-Aborted": "A notebook cell execution was aborted (an earlier cell failed or "
-                                 "the kernel was interrupted).",
     f"CodeStateID {EMPTY_STATE}": "No code state yet (no project, or no file event before this one); "
                                   "CodeStates/empty/ is an empty directory.",
     f"CodeStateID {UNAVAILABLE_STATE}": "The event had a code state but its history was purged or "
@@ -234,6 +239,12 @@ class ExportOptions:
     include_provenance: bool = False
     no_text: bool = False
     redact_code: bool = True
+    #: Rename OUT.partial to OUT even when the leak scan failed (--allow-leaks).
+    allow_leaks: bool = False
+    #: README.txt contact; else STUDY_CONTACT_NAME / STUDY_CONTACT_EMAIL; else
+    #: a placeholder (and a warning) — never an invented contact.
+    contact_name: str | None = None
+    contact_email: str | None = None
     export_key_file: str | None = None
     #: Explicit key (tests, endpoint); wins over the file/env/generated key.
     export_key: bytes | None = None
@@ -251,6 +262,8 @@ class ExportResult:
     code_states: int
     bot_rows: int
     leaks: list[dict[str, Any]]
+    #: README.txt carries a placeholder contact (name or e-mail).
+    contact_placeholder: bool = False
 
     @property
     def leak_scan_passed(self) -> bool:
@@ -437,8 +450,10 @@ _EXPORT_ENTRIES = ("README.txt", "DatasetMetadata.csv", "MainTable.csv", "X-Expo
 
 
 def prepare_out(out_dir: str, *, force: bool) -> str:
-    """Absolute OUT, created 0700 if missing. Refuses a symlink, a non-directory,
-    and a non-empty directory unless ``force`` (then only export entries go)."""
+    """Absolute OUT. Refuses a symlink, a non-directory, and a non-empty
+    directory unless ``force`` (then only export entries go). A missing OUT
+    is not created here: the export goes to OUT.partial first (see
+    :func:`prepare_partial`), and OUT appears only once the scan passed."""
     if not out_dir:
         raise ExportError("--out is required")
     out = os.path.abspath(out_dir)
@@ -448,7 +463,6 @@ def prepare_out(out_dir: str, *, force: bool) -> str:
         parent = os.path.dirname(out)
         if not os.path.isdir(parent):
             raise ExportError("parent of --out does not exist")
-        os.mkdir(out, 0o700)
         return out
     if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode):
         raise ExportError("--out exists and is not a directory")
@@ -470,6 +484,49 @@ def prepare_out(out_dir: str, *, force: bool) -> str:
         if leftover:
             log.info("research_export_out_has_other_files", count=len(leftover))
     return out
+
+
+PARTIAL_SUFFIX = ".partial"
+
+
+def prepare_partial(out: str, *, force: bool) -> str:
+    """A fresh, empty 0700 ``OUT.partial`` to write into.
+
+    One left by an earlier failed export (leak scan, crash) is replaced only
+    with ``force``, like OUT itself: it may be the only copy someone is
+    inspecting. Never follows a symlink there."""
+    partial = out + PARTIAL_SUFFIX
+    try:
+        st = os.lstat(partial)
+    except FileNotFoundError:
+        os.mkdir(partial, 0o700)
+        return partial
+    if _stat.S_ISLNK(st.st_mode) or not _stat.S_ISDIR(st.st_mode):
+        raise ExportError("--out.partial exists and is not a directory")
+    if os.listdir(partial):
+        if not force:
+            raise ExportError("a failed export is left at --out.partial (use --force to replace it)")
+        shutil.rmtree(partial)   # never follows symlinks inside
+        os.mkdir(partial, 0o700)
+    return partial
+
+
+def promote_partial(partial: str, out: str) -> None:
+    """Move a passed export from OUT.partial to OUT. OUT is missing or empty
+    (a plain rename), or a --force target still holding unrelated files (then
+    the export's own entries move in one by one; prepare_out cleared them)."""
+    try:
+        existing = os.listdir(out)
+    except FileNotFoundError:
+        os.rename(partial, out)
+        return
+    if not existing:
+        os.rmdir(out)
+        os.rename(partial, out)
+        return
+    for name in os.listdir(partial):
+        os.rename(os.path.join(partial, name), os.path.join(out, name))
+    os.rmdir(partial)
 
 
 # --- helpers ----------------------------------------------------------------------
@@ -593,6 +650,31 @@ def _csid(tree: str) -> str:
     return f"{tree[:2]}/{tree}"
 
 
+#: Characters a project folder name may contain (ct_config.PROJECT_ID_RE): a
+#: raw project id is replaced only where it is a whole name, so "lab1" goes in
+#: "~/workflows/lab1/x.py" and "lab1/util.py" but not in "lab10" or "lab1.py".
+#: A trailing "." still counts as a boundary when no name character follows
+#: ("…in lab1.").
+_PID_CHARS = "A-Za-z0-9_.-"
+
+
+def _project_re(pids: Iterable[str]) -> re.Pattern[str] | None:
+    alts = "|".join(re.escape(p) for p in sorted(set(pids), key=len, reverse=True) if p)
+    if not alts:
+        return None
+    return re.compile(rf"(?<![{_PID_CHARS}])(?:{alts})(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")
+
+
+_CONTACT_NAME_PLACEHOLDER = "<PLACEHOLDER: contact name>"
+_CONTACT_EMAIL_PLACEHOLDER = "<PLACEHOLDER: contact email>"
+
+
+def _contact_value(explicit: str | None, env_name: str) -> str | None:
+    raw = explicit if explicit is not None else os.environ.get(env_name)
+    value = _CTRL_RE.sub(" ", raw or "").strip()[:200]
+    return value or None
+
+
 class _Exporter:
     def __init__(self, out: str, options: ExportOptions, reader: CodeStateReader) -> None:
         self.out = out
@@ -616,6 +698,9 @@ class _Exporter:
         self.tree_cache: dict[tuple[str, str], str | None] = {}
         self.missing_code_states = 0
         self.version = _studio_version()
+        self.project_re: re.Pattern[str] | None = None
+        self.contact_name = _contact_value(options.contact_name, "STUDY_CONTACT_NAME")
+        self.contact_email = _contact_value(options.contact_email, "STUDY_CONTACT_EMAIL")
 
     # ids --------------------------------------------------------------------------
     def P(self, prefix: str, kind: str, value: str, n: int = 16) -> str:
@@ -629,9 +714,34 @@ class _Exporter:
     def project(self, project_id: str | None) -> str:
         return self.P("proj_", "project", project_id, 12) if project_id else ""
 
+    def scrub_projects(self, s: str) -> str:
+        """Every raw project id in ``s`` → its ProjectID pseudonym: the
+        folder name is as identifying in a tool result or a path as in the
+        ProjectID column."""
+        if self.project_re is None or not s:
+            return s
+        return self.project_re.sub(lambda m: self.project(m.group(0)), s)
+
+    def scrub_projects_in(self, obj: Any, depth: int = 0) -> Any:
+        if isinstance(obj, str):
+            return self.scrub_projects(obj)
+        if depth >= 16:
+            return obj   # redact.payload cuts deeper levels anyway
+        if isinstance(obj, dict):
+            return {(self.scrub_projects(k) if isinstance(k, str) else k):
+                    self.scrub_projects_in(v, depth + 1) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [self.scrub_projects_in(v, depth + 1) for v in obj]
+        return obj
+
+    def name(self, rel: str) -> str:
+        """A project-relative file name as exported: identifiers → <user>,
+        exactly as events._finalise stores path/dest_path."""
+        return self.redact.rewrite_identifiers(rel, self.identifiers)
+
     # text -------------------------------------------------------------------------
     def text(self, s: str) -> str:
-        return self.redact.text(s, identifiers=self.identifiers)
+        return self.redact.text(self.scrub_projects(s), identifiers=self.identifiers)
 
     def text_or_digest(self, s: str) -> str:
         if self.options.no_text:
@@ -660,8 +770,12 @@ class _Exporter:
 
     def scan(self, rel: str, data: bytes) -> None:
         try:
-            hits = list(self.redact.find_leaks(data.decode("utf-8", "replace"),
-                                               self.identifiers, self.home))
+            body = data.decode("utf-8", "replace")
+            if rel == "README.txt" and self.contact_email:
+                # The operator's own contact address is the one e-mail that
+                # belongs in the dataset.
+                body = body.replace(self.contact_email, "")
+            hits = list(self.redact.find_leaks(body, self.identifiers, self.home))
             hits += list(self.redact.find_leaks(rel, self.identifiers, self.home))
         except Exception as exc:  # noqa: BLE001 — a scan that cannot run is a failed scan
             log.warning("research_export_scan_failed", error=type(exc).__name__)
@@ -696,58 +810,70 @@ class _Exporter:
             return any(fnmatch.fnmatch(part, g) for part in rel.split("/") for g in globs)
         return False
 
-    async def write_code_state(self, pid: str, tree: str) -> list[str]:
-        """Write CodeStates/<t[:2]>/<t>/…; returns the text files written."""
+    async def write_code_state(self, pid: str, tree: str) -> list[tuple[str, str]]:
+        """Write CodeStates/<t[:2]>/<t>/…; returns the text files written as
+        (path in the git tree, exported name)."""
         base = f"CodeStates/{_csid(tree)}"
         self.writer.mkdirs(base)
         entries = await self.reader.list_tree(pid, tree)
-        todo: list[tuple[str, TreeEntry]] = []
+        todo: list[tuple[str, str, TreeEntry]] = []
         for e in entries:
             rel = check_rel_name(e.name)
-            shown = rel if rel is not None else "<unsafe name>"
             if rel is None:
-                self.skipped.append({"code_state": _csid(tree), "path": shown, "reason": "unsafe-name"})
+                self.skipped.append({"code_state": _csid(tree), "path": "<unsafe name>",
+                                     "reason": "unsafe-name"})
+                continue
+            # The exported name, validated again: the rewrite must not be
+            # able to produce a name the checks above would have refused.
+            shown = check_rel_name(self.name(rel))
+            if shown is None:
+                self.skipped.append({"code_state": _csid(tree), "path": "<unsafe name>",
+                                     "reason": "unsafe-name"})
                 continue
             if e.mode == "120000":
-                self.skipped.append({"code_state": _csid(tree), "path": rel, "reason": "symlink"})
+                self.skipped.append({"code_state": _csid(tree), "path": shown, "reason": "symlink"})
                 continue
             if e.mode == "160000" or e.kind == "commit":
-                self.skipped.append({"code_state": _csid(tree), "path": rel, "reason": "gitlink"})
+                self.skipped.append({"code_state": _csid(tree), "path": shown, "reason": "gitlink"})
                 continue
             if e.kind != "blob" or e.mode not in ("100644", "100755") or not _SHA_RE.match(e.sha):
-                self.skipped.append({"code_state": _csid(tree), "path": rel, "reason": "not-a-file"})
+                self.skipped.append({"code_state": _csid(tree), "path": shown, "reason": "not-a-file"})
                 continue
+            # Ignore rules see the real name: "<user>" must not hide a ".env".
             if self._export_ignored(rel):
-                self.redacted.append({"code_state": _csid(tree), "path": rel, "reason": "secret-name"})
+                self.redacted.append({"code_state": _csid(tree), "path": shown,
+                                      "reason": "secret-name"})
                 continue
-            todo.append((rel, e))
-        texts: list[str] = []
+            todo.append((rel, shown, e))
+        texts: list[tuple[str, str]] = []
         for i in range(0, len(todo), _BLOB_CHUNK):
             chunk = todo[i:i + _BLOB_CHUNK]
-            blobs = await self.reader.read_blobs(pid, sorted({e.sha for _, e in chunk}))
-            for rel, e in chunk:
+            blobs = await self.reader.read_blobs(pid, sorted({e.sha for _, _, e in chunk}))
+            for rel, shown, e in chunk:
                 data = blobs.get(e.sha)
                 if data is None:
-                    self.skipped.append({"code_state": _csid(tree), "path": rel, "reason": "missing-blob"})
+                    self.skipped.append({"code_state": _csid(tree), "path": shown,
+                                         "reason": "missing-blob"})
                     continue
                 if self.redact.has_high_confidence_secret(data):
-                    self.redacted.append({"code_state": _csid(tree), "path": rel,
+                    self.redacted.append({"code_state": _csid(tree), "path": shown,
                                           "reason": "secret-content"})
                     continue
                 if self.options.redact_code:
                     data = self.redact_code(data)
                 try:
-                    self.write(f"{base}/{rel}", data)
+                    self.write(f"{base}/{shown}", data)
                 except (OSError, ValueError) as exc:
-                    # O_EXCL hit (a crafted tree with a duplicate) or a name
-                    # the OS refuses: skip the file, keep the export.
-                    self.skipped.append({"code_state": _csid(tree), "path": rel,
+                    # O_EXCL hit (a crafted tree with a duplicate, or two
+                    # names the identifier rewrite made equal) or a name the
+                    # OS refuses: skip the file, keep the export.
+                    self.skipped.append({"code_state": _csid(tree), "path": shown,
                                          "reason": f"write-failed:{type(exc).__name__}"})
                     continue
                 if len(data) <= _PROV_MAX_BYTES:
                     try:
                         data.decode("utf-8")
-                        texts.append(rel)
+                        texts.append((rel, shown))
                     except UnicodeDecodeError:
                         pass
         return texts
@@ -762,7 +888,7 @@ class _Exporter:
                 if k in _TEXT_KEYS and isinstance(p[k], str):
                     p[k] = self.redact.digest(p[k])
         try:
-            return self.redact.payload(p)
+            return self.redact.payload(self.scrub_projects_in(p))
         except Exception:  # noqa: BLE001 — never export an unredacted payload
             return {"_unredactable": True}
 
@@ -771,6 +897,12 @@ class _Exporter:
         events.sort(key=lambda e: (str(e.get("participant_id") or ""), int(e.get("ts_ms") or 0),
                                    int(e.get("seq") or 0)))
         exported_ids = {e.get("event_id") for e in events if e.get("event_id")}
+        raw_pids = {e.get("project_id") for e in events if isinstance(e.get("project_id"), str)}
+        for e in events:
+            old = _payload_of(e).get("old_project_id")
+            if isinstance(old, str):
+                raw_pids.add(old)
+        self.project_re = _project_re(p for p in raw_pids if p)
 
         self.writer.mkdirs(f"CodeStates/{EMPTY_STATE}")
         states: dict[str, str] = {}               # tree -> project to read it from
@@ -826,6 +958,14 @@ class _Exporter:
             if etype == "Compile" and isinstance(payload.get("output_tail"), str):
                 compile_data = self.text_or_digest(payload["output_tail"])
 
+            exec_result = ev.get("execution_result") or ""
+            if exec_result == "X-Aborted":
+                # ProgSnap2's ExecutionResult is a closed enum (Success,
+                # Timeout, Error, TestFailed; no X- extension). events.db keeps
+                # X-Aborted; the export says Error and keeps the detail.
+                exec_result = "Error"
+                payload.setdefault("status", "aborted")
+
             req = botjoin.sanitise_id(ev.get("request_id"))
             conv = botjoin.sanitise_id(ev.get("conversation_id"))
             parent = ev.get("parent_event_id")
@@ -838,8 +978,10 @@ class _Exporter:
                 "SubjectID": subj,
                 "ToolInstances": tool_instances(ev, payload, self.version),
                 "CodeStateID": csid,
-                "CodeStateSection": ev.get("path") or "",
-                "DestinationCodeStateSection": ev.get("dest_path") or "",
+                # Same rewrite as the CodeStates file names (events written
+                # before _finalise applied it still hold the raw name).
+                "CodeStateSection": self.name(ev["path"]) if ev.get("path") else "",
+                "DestinationCodeStateSection": self.name(ev["dest_path"]) if ev.get("dest_path") else "",
                 "ServerTimestamp": _fmt_ms(ev.get("ts_ms")),
                 "ServerTimezone": "+0000",
                 "ClientTimestamp": _fmt_ms(ev["client_ts_ms"]) if ev.get("client_ts_ms") else "",
@@ -853,7 +995,7 @@ class _Exporter:
                 "CompileMessageType": ev.get("compile_message_type") or "",
                 "CompileMessageData": compile_data,
                 "ExecutionID": ev.get("execution_id") or "",
-                "ExecutionResult": ev.get("execution_result") or "",
+                "ExecutionResult": exec_result,
                 "X-Source": ev.get("source") or "",
                 "X-Actor": ev.get("actor") or "",
                 "X-ActorSource": ev.get("actor_source") or "",
@@ -879,7 +1021,7 @@ class _Exporter:
             self.writer.mkdirs(f"CodeStates/{UNAVAILABLE_STATE}")
 
         # Code states, deduplicated by tree.
-        texts_by_tree: dict[str, list[str]] = {}
+        texts_by_tree: dict[str, list[tuple[str, str]]] = {}
         for tree in sorted(states):
             try:
                 texts_by_tree[tree] = await self.write_code_state(states[tree], tree)
@@ -906,7 +1048,9 @@ class _Exporter:
             request_ids = {r for r in (botjoin.sanitise_id(e.get("request_id")) for e in events) if r}
             joined = botjoin.join(docs, request_ids, pseudo=self.P, tz=tz,
                                   response_text=self.text_or_digest)
-            self.write("LinkTables/X-BotRequest.csv", _csv_bytes(botjoin.LINK_COLUMNS, joined.link_rows))
+            # ProgSnap2 names a link table after its key column minus "ID":
+            # X-RequestID → X-Request.csv.
+            self.write("LinkTables/X-Request.csv", _csv_bytes(botjoin.LINK_COLUMNS, joined.link_rows))
             self.write("Resources/X-BotRounds.csv", _csv_bytes(botjoin.ROUND_COLUMNS, joined.round_rows))
             x_columns |= set(botjoin.LINK_COLUMNS) | set(botjoin.ROUND_COLUMNS)
             bot_rows = len(joined.round_rows) + len(joined.link_rows)
@@ -922,13 +1066,16 @@ class _Exporter:
         prov_files = 0
         if opts.include_provenance:
             x_columns |= set(PROVENANCE_COLUMNS)
+            # Keyed on exported names: event paths and git paths differ when
+            # a name held an identifier.
             id_by_commit_path = {
-                (e.get("code_state_id"), e.get("dest_path") or e.get("path")): e.get("event_id")
+                (e.get("code_state_id"), self.name(e.get("dest_path") or e.get("path") or "")):
+                e.get("event_id")
                 for e in events if e.get("code_state_id")
             }
             for pid in sorted(final_commit):
                 _ts, _seq, commit, tree = final_commit[pid]
-                for rel in texts_by_tree.get(tree, [])[:_PROV_MAX_FILES]:
+                for rel, shown in texts_by_tree.get(tree, [])[:_PROV_MAX_FILES]:
                     try:
                         lines = await self.reader.blame(pid, commit, rel)
                     except Exception as exc:  # noqa: BLE001 — provenance is optional per file
@@ -939,7 +1086,7 @@ class _Exporter:
                         otree = await self.tree_of(pid, ln.commit)
                         ocsid = _csid(otree) if otree and otree in states else ""
                         oev = ln.event_id or id_by_commit_path.get(
-                            (ln.commit, getattr(ln, "origin_path", None) or rel))
+                            (ln.commit, self.name(getattr(ln, "origin_path", None) or rel)))
                         sess = botjoin.sanitise_id(ln.session_id)
                         prow.append({
                             "X-Line": ln.line_no,
@@ -952,7 +1099,7 @@ class _Exporter:
                             "X-ObservedTimestamp": _fmt_ms(ln.observed_ms) if ln.observed_ms else "",
                         })
                     try:
-                        self.write(f"X-Provenance/{_csid(tree)}/{rel}.csv",
+                        self.write(f"X-Provenance/{_csid(tree)}/{shown}.csv",
                                    _csv_bytes(PROVENANCE_COLUMNS, prow))
                         prov_files += 1
                     except (OSError, ValueError):
@@ -974,7 +1121,14 @@ class _Exporter:
         ]
         self.write("DatasetMetadata.csv",
                    _csv_bytes(("Property", "Value"), ({"Property": k, "Value": v} for k, v in meta)))
-        self.write("README.txt", render_readme(x_columns, event_types, study, exported_at).encode("utf-8"))
+        contact_placeholder = not (self.contact_name and self.contact_email)
+        if contact_placeholder:
+            log.warning("research_export_contact_placeholder",
+                        hint="set --contact-name/--contact-email or STUDY_CONTACT_NAME/STUDY_CONTACT_EMAIL")
+        self.write("README.txt", render_readme(
+            x_columns, event_types, study, exported_at,
+            contact_name=self.contact_name, contact_email=self.contact_email,
+        ).encode("utf-8"))
 
         summary = {
             "format": "ProgSnap2", "progsnap2_version": PROGSNAP_VERSION,
@@ -991,18 +1145,21 @@ class _Exporter:
         self.write("X-Export.json", json.dumps(summary, indent=2, sort_keys=True).encode("utf-8"))
         log.info("research_export_written", events=len(rows), code_states=len(states),
                  bot_rows=bot_rows, leaks=len(self.leaks))
-        return ExportResult(self.out, len(rows), len(states), bot_rows, list(self.leaks))
+        return ExportResult(self.out, len(rows), len(states), bot_rows, list(self.leaks),
+                            contact_placeholder=contact_placeholder)
 
 
 def render_readme(x_columns: Iterable[str], event_types: Iterable[str], study: str,
-                  exported_at: str) -> str:
+                  exported_at: str, *, contact_name: str | None = None,
+                  contact_email: str | None = None) -> str:
     lines = [
         "Studio change-tracking research export (ProgSnap2)",
         "==================================================",
         "",
         f"Study: {study or '<PLACEHOLDER: study id>'}",
         f"Exported: {exported_at} (UTC)",
-        "Contact: <PLACEHOLDER: contact name> <PLACEHOLDER: contact email>",
+        f"Contact: {contact_name or _CONTACT_NAME_PLACEHOLDER} "
+        f"{contact_email or _CONTACT_EMAIL_PLACEHOLDER}",
         "IRB protocol: <PLACEHOLDER: IRB protocol id>",
         "",
         "Format",
@@ -1046,7 +1203,7 @@ def render_readme(x_columns: Iterable[str], event_types: Iterable[str], study: s
         "Other files",
         "-----------",
         "X-Export.json: export summary (counts, files skipped or left out, leak-scan result).",
-        "LinkTables/X-BotRequest.csv: one row per X-RequestID joined from the PegasusAI Bot server.",
+        "LinkTables/X-Request.csv: one row per X-RequestID joined from the PegasusAI Bot server.",
         "Resources/X-BotRounds.csv: one row per bot server LLM round.",
         "X-Provenance/<CodeStateID>/<path>.csv: who wrote each line of each project's final code state.",
         "",
@@ -1069,8 +1226,17 @@ async def run_async(
                                         db_path=options.db_path)
     evs = _filter_events(events, options)
     out = prepare_out(out_dir, force=options.force)
-    exporter = _Exporter(out, options, reader or GitCodeStateReader())
-    return await exporter.run(evs)
+    partial = prepare_partial(out, force=options.force)
+    exporter = _Exporter(partial, options, reader or GitCodeStateReader())
+    result = await exporter.run(evs)
+    if result.leaks and not options.allow_leaks:
+        # Left as OUT.partial: inspectable, but never where a dataset is
+        # expected. result.path says where it is.
+        log.warning("research_export_left_partial", leaks=len(result.leaks))
+        return result
+    promote_partial(partial, out)
+    result.path = out
+    return result
 
 
 def run(

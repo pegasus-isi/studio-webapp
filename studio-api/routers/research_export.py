@@ -10,7 +10,8 @@ claim token.
 
 The caller names nothing on disk: bot JSONL inputs are basenames that must
 exist directly in ``config.inbox_dir()``, and the output always goes to a new
-``config.exports_dir()/<UTC stamp>-<random>/``. One export runs at a time.
+``config.exports_dir()/<UTC stamp>-<random>/`` (``….partial`` when the leak
+scan failed). One export runs at a time; with research mode off it is a 404.
 """
 
 from __future__ import annotations
@@ -106,6 +107,11 @@ async def _read_body(request: Request) -> bytes:
 
 @router.post("/export")
 async def research_export(request: Request) -> dict[str, Any]:
+    # Before auth, like /ingest: checking the token creates the 0600 token
+    # file, and with research mode off nothing may appear under
+    # ~/.studio/research.
+    if not _mod("services.research.config").research_mode():
+        raise HTTPException(status_code=404, detail="Research mode is off")
     # Auth before the body is even read: an unauthorized caller learns nothing.
     if not _authorized(request):
         raise HTTPException(status_code=403, detail="Forbidden")
@@ -155,7 +161,10 @@ async def research_export(request: Request) -> dict[str, Any]:
             raise HTTPException(status_code=500, detail="Export failed")
     log.info("research_export_done", events=result.events, leaks=len(result.leaks))
     return {
-        "path": result.path,
+        # Relative to the research root ("exports/<name>", or
+        # "exports/<name>.partial" when the leak scan failed): the absolute
+        # path would hand out $HOME, which may hold the user name.
+        "path": os.path.relpath(result.path, rconfig.research_root()),
         "events": result.events,
         "code_states": result.code_states,
         "bot_rows": result.bot_rows,

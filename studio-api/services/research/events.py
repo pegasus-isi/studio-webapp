@@ -512,6 +512,13 @@ def _finalise(rec: dict[str, Any], pid: str, sid: str, study: str) -> tuple[Any,
         compile_message_type=redact.text(cmt) if cmt else cmt,
         payload=text,
     )
+    # A file or folder named after the participant ("alice_notes.py") would
+    # otherwise reach the export verbatim as CodeStateSection. Same rewrite
+    # the export applies to code-state file names, so the two still match.
+    for col in ("path", "dest_path"):
+        p = values.get(col)
+        if isinstance(p, str) and p:
+            values[col] = redact.path(p)
     return tuple(values.get(c) for c in _COLUMNS)
 
 

@@ -337,7 +337,7 @@ def test_research_session_replay(rapp, monkeypatch):
     assert find("X-History.Restore", CodeStateSection="util.py")
 
     # --- bot join ------------------------------------------------------------
-    lh, link = read_csv(out / "LinkTables" / "X-BotRequest.csv")
+    lh, link = read_csv(out / "LinkTables" / "X-Request.csv")
     assert "user" not in {h.lower() for h in lh}
     chat_rows = [r for r in link if r["X-RequestID"] == um["X-RequestID"]]
     assert len(chat_rows) == 1 and chat_rows[0]["X-Rounds"] == "3"

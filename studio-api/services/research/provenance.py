@@ -220,6 +220,14 @@ def _event_index(project_id: str, commits: Iterable[str]) -> dict[tuple[str, str
         return {}
 
 
+def _stored_path(path: str) -> str:
+    """``path`` as events._finalise stored it; unchanged if redact is unavailable."""
+    try:
+        return importlib.import_module("services.research.redact").path(path)
+    except Exception:  # noqa: BLE001 — provenance must work with research off
+        return path
+
+
 # --- main entry ----------------------------------------------------------------
 
 
@@ -279,7 +287,9 @@ async def line_provenance(
     for line_no, commit, text in raw_lines:
         t = trailers.get(commit, {})
         origin_path = filenames.get(commit, rel)
-        ev = events_by.get((commit, origin_path))
+        # events.db stores paths with the participant's identifiers rewritten
+        # to <user> (events._finalise): try the stored form too.
+        ev = events_by.get((commit, origin_path)) or events_by.get((commit, _stored_path(origin_path)))
         observed = t.get("observed_ms")
         if observed is None and ev is not None and ev[1]:
             observed = ev[1]

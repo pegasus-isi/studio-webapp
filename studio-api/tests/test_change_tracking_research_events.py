@@ -127,6 +127,33 @@ def test_row_shape(research_on):
     assert payload(ev) == {"n_fs_events": 2}
 
 
+def test_path_and_dest_path_get_the_identifier_rewrite(research_on):
+    """A file named after the participant must not reach events.db (and so
+    the export's CodeStateSection) raw: same <user> rewrite as payload text,
+    case-insensitive; ordinary names untouched."""
+    eid = events.emit(
+        "File.Rename", source="files", project_id="lab1",
+        path=f"{RAW_USER}-notes.py", dest_path=f"docs/{RAW_USER.upper()}/notes.py",
+    )
+    plain = events.emit("File.Edit", source="files", project_id="lab1", path="src/main.py")
+
+    def both(rs):
+        got = [r for r in rs if r["event_id"] in (eid, plain)]
+        return got if len(got) == 2 else []
+
+    evs = wait_rows(both)
+    by = {e["event_id"]: e for e in evs}
+    assert by[eid]["path"] == "<user>-notes.py"
+    assert by[eid]["dest_path"] == "docs/<user>/notes.py"
+    assert by[plain]["path"] == "src/main.py" and by[plain]["dest_path"] is None
+    con = sqlite3.connect(config.events_db_path())
+    try:
+        dump = "\n".join(str(r) for r in con.execute("SELECT path, dest_path FROM events"))
+    finally:
+        con.close()
+    assert RAW_USER not in dump.lower()
+
+
 def test_caller_supplied_event_id_and_parent(research_on):
     parent = events.new_event_id()
     assert len(parent) == 32

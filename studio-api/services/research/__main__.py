@@ -5,10 +5,11 @@
     export --out DIR [--study ID] [--participant p_… ...] [--since ISO] [--until ISO]
            [--bot-jsonl [chat=|cellbutton=|feedback=]FILE ...] [--bot-tz UTC|±HHMM|Area/City]
            [--include-provenance] [--no-text] [--no-redact-code] [--export-key-file F]
-           [--allow-leaks] [--force]
+           [--contact-name N] [--contact-email E] [--allow-leaks] [--force]
     provenance <project_id> <rev|HEAD> <path> [--json]
 
-Exit codes: 0 ok, 1 not found / failed, 2 usage, 3 export leak scan failed.
+Exit codes: 0 ok, 1 not found / failed, 2 usage, 3 export leak scan failed (the
+export is then left at OUT.partial, never at OUT).
 Works with the API stopped: everything reads files under ``$HOME/.studio``.
 """
 
@@ -135,6 +136,9 @@ def cmd_export(args: argparse.Namespace) -> int:
         redact_code=not args.no_redact_code,
         export_key_file=args.export_key_file,
         force=args.force,
+        allow_leaks=args.allow_leaks,
+        contact_name=args.contact_name,
+        contact_email=args.contact_email,
     )
     try:
         botjoin.resolve_tz(args.bot_tz)
@@ -146,13 +150,16 @@ def cmd_export(args: argparse.Namespace) -> int:
         "path": result.path, "events": result.events, "code_states": result.code_states,
         "bot_rows": result.bot_rows, "leak_scan_passed": result.leak_scan_passed,
     })
+    if result.contact_placeholder:
+        print("warning: README.txt has a placeholder contact; pass --contact-name/--contact-email "
+              "or set STUDY_CONTACT_NAME/STUDY_CONTACT_EMAIL", file=sys.stderr)
     if result.leaks:
         # Files and counts only: the matched text is exactly what must not spread.
         for leak in result.leaks:
             print(f"leak: {leak['file']} ({leak['count']} match(es))", file=sys.stderr)
         if not args.allow_leaks:
-            print("error: leak scan failed; inspect the files above (or rerun with --allow-leaks)",
-                  file=sys.stderr)
+            print(f"error: leak scan failed; the export was left at {result.path}; inspect the "
+                  "files above (or rerun with --allow-leaks)", file=sys.stderr)
             return EXIT_LEAKS
     return EXIT_OK
 
@@ -228,6 +235,10 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--no-text", action="store_true")
     e.add_argument("--no-redact-code", action="store_true")
     e.add_argument("--export-key-file", default=None)
+    e.add_argument("--contact-name", default=None,
+                   help="README.txt contact (default: STUDY_CONTACT_NAME, else a placeholder)")
+    e.add_argument("--contact-email", default=None,
+                   help="README.txt contact (default: STUDY_CONTACT_EMAIL, else a placeholder)")
     e.add_argument("--allow-leaks", action="store_true")
     e.add_argument("--force", action="store_true")
     e.set_defaults(func=cmd_export)

@@ -600,7 +600,7 @@ def test_bot_join_rounds_link_and_privacy(research, tmp_path):
     res = run_export(r, out, events, reader, bot_jsonl=[(None, str(jsonl))], bot_tz="-0500")
     assert res.bot_rows == 4
 
-    link_h, links = read_csv(out / "LinkTables" / "X-BotRequest.csv")
+    link_h, links = read_csv(out / "LinkTables" / "X-Request.csv")
     round_h, rounds = read_csv(out / "Resources" / "X-BotRounds.csv")
     assert len(links) == 1 and len(rounds) == 3
     assert "user" not in link_h and "user" not in round_h
@@ -829,14 +829,23 @@ def test_planted_username_fails_leak_scan_exit_3(research, tmp_path, monkeypatch
     code = cli.main(["export", "--out", str(out), "--no-redact-code",
                      "--export-key-file", str(key)])
     assert code == 3
-    summary = json.loads((out / "X-Export.json").read_text())
+    # A failed scan leaves only OUT.partial: nothing at OUT looks like a dataset.
+    partial = tmp_path / "leaky.partial"
+    assert not out.exists() and partial.is_dir()
+    summary = json.loads((partial / "X-Export.json").read_text())
     assert summary["leak_scan"]["passed"] is False
     assert any(f["file"].endswith("notes.py") for f in summary["leak_scan"]["files"])
     # The default (redact code) passes, and --allow-leaks turns 3 into 0.
     assert cli.main(["export", "--out", str(tmp_path / "clean"),
                      "--export-key-file", str(key)]) == 0
+    assert (tmp_path / "clean" / "MainTable.csv").is_file()
+    assert not (tmp_path / "clean.partial").exists()
+    # A leftover OUT.partial is replaced only with --force.
+    assert cli.main(["export", "--out", str(out), "--no-redact-code", "--allow-leaks",
+                     "--export-key-file", str(key)]) == 2
     assert cli.main(["export", "--out", str(out), "--force", "--no-redact-code", "--allow-leaks",
                      "--export-key-file", str(key)]) == 0
+    assert (out / "X-Export.json").is_file() and not partial.exists()
     # Non-empty --out without --force is a usage error.
     assert cli.main(["export", "--out", str(out), "--export-key-file", str(key)]) == 2
 
@@ -876,6 +885,16 @@ def test_export_endpoint_auth_inbox_and_output(research, monkeypatch):
     app.include_router(research_export.router)
     c = TestClient(app)
 
+    # Research mode off: 404 before authorisation, so no token file appears
+    # (the auth check would create ~/.studio/research/.export-token).
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
+    allow["ok"] = True
+    assert c.post("/api/research/export", json={}).status_code == 404
+    assert not (r.home / ".studio" / "research" / ".export-token").exists()
+    assert not (r.home / ".studio" / "research").exists()
+    allow["ok"] = False
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "1")
+
     assert c.post("/api/research/export", json={}).status_code == 403
     allow["ok"] = True
     rconfig = r.mods["config"]
@@ -897,9 +916,13 @@ def test_export_endpoint_auth_inbox_and_output(research, monkeypatch):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["events"] == len(events) and body["leak_scan_passed"] is True
-    path = body["path"]
+    # Relative to the research root: the absolute path would expose $HOME.
+    rel = body["path"]
+    assert not os.path.isabs(rel) and str(r.home) not in rel
+    assert os.path.dirname(rel) == "exports" and not rel.endswith(".partial")
+    path = os.path.join(rconfig.research_root(), rel)
     assert os.path.dirname(path) == rconfig.exports_dir()
-    assert os.path.isfile(os.path.join(path, "LinkTables", "X-BotRequest.csv"))
+    assert os.path.isfile(os.path.join(path, "LinkTables", "X-Request.csv"))
     assert (os.stat(path).st_mode & 0o777) == 0o700
 
 
@@ -969,3 +992,175 @@ def test_restore_emits_history_restore_and_never_raises(research, monkeypatch):
     monkeypatch.setattr(events, "emit", boom)
     assert c.post(f"/api/history/{PID}/restore",
                   json={"path": "main.py", "rev": a}).status_code == 200
+
+
+# --- review fixes: pseudonyms in text, file names, enum, contact ----------------
+
+
+def test_raw_project_ids_are_pseudonymised_inside_payload_strings(research, tmp_path):
+    """A project folder name next to its pseudonymised ProjectID would undo
+    the pseudonym: every raw id is replaced inside payload strings too."""
+    r = research
+    reader, events, _ = _basic(r)
+    home = str(r.home)
+    events += [
+        ev(20, "X-Chat.ToolResult", 4000, source="chat", project_id=PID,
+           payload={"applied_paths": [f"{PID}/util.py", "lab2/main.py"],
+                    "args": {"path": f"workflows/{PID}/util.py"},
+                    "result": f"wrote {home}/workflows/{PID}/util.py and lab10/x.py, {PID}.py"}),
+        ev(21, "X-Workflow.RunStage", 4100, source="workflows", project_id=PID,
+           payload={"stage": "plan", "detail": f"Planning {PID}."}),
+        ev(22, "Compile", 4200, source="workflows", project_id=PID, compile_result="Error",
+           payload={"output_tail": f"error in workflows/{PID}/wf.py"}),
+        ev(23, "X-Project.Rename", 4300, project_id="lab3",
+           payload={"old_project_id": "lab9", "note": "lab9 -> lab3"}),
+    ]
+    out = tmp_path / "o"
+    run_export(r, out, events, reader)
+    _, rows = read_csv(out / "MainTable.csv")
+    by = {x["EventID"]: x for x in rows}
+    pseudo = by[f"{20:032x}"]["ProjectID"]
+    assert pseudo.startswith("proj_")
+    p20 = json.loads(by[f"{20:032x}"]["X-Payload"])
+    assert p20["applied_paths"][0] == f"{pseudo}/util.py"
+    assert p20["applied_paths"][1] == f"{by[f'{7:032x}']['ProjectID']}/main.py"
+    assert p20["args"]["path"] == f"workflows/{pseudo}/util.py"
+    # Boundary-aware: lab10 and lab1.py are other names, kept.
+    assert p20["result"] == f"wrote ~/workflows/{pseudo}/util.py and lab10/x.py, {PID}.py"
+    assert json.loads(by[f"{21:032x}"]["X-Payload"])["detail"] == f"Planning {pseudo}."
+    assert by[f"{22:032x}"]["CompileMessageData"] == f"error in workflows/{pseudo}/wf.py"
+    p23 = json.loads(by[f"{23:032x}"]["X-Payload"])
+    assert p23["old_project_id"].startswith("proj_")
+    assert p23["note"] == f"{p23['old_project_id']} -> {by[f'{23:032x}']['ProjectID']}"
+    table = (out / "MainTable.csv").read_text()
+    for raw in (f"{PID}/", f"/{PID}/", "lab2/", "lab9 ", "Planning lab1"):
+        assert raw not in table, raw
+
+
+def test_identifier_file_names_are_rewritten_consistently(research, tmp_path):
+    """CodeStateSection and the CodeStates file names get the same <user>
+    rewrite, so the section still names a file on disk; ignore rules still
+    see the real name."""
+    r = research
+    reader = FakeReader()
+    c1, t1 = T(1), T(101)
+    reader.add_state(c1, t1, {
+        f"{USER}-notes.py".encode(): ("100644", b"x = 1\n"),
+        f"docs/{USER.upper()}/a.md".encode(): ("100644", b"hi\n"),
+        f"{USER}.env".encode(): ("100644", b"A=1\n"),
+    })
+    events = [
+        # Raw path (an event written before _finalise rewrote paths) and the
+        # already-rewritten form: both must come out the same.
+        ev(1, "File.Create", 1000, project_id=PID, path=f"{USER}-notes.py", code_state_id=c1,
+           tree_sha=t1),
+        ev(2, "File.Rename", 1100, project_id=PID, path="old.md", dest_path="docs/<user>/a.md",
+           code_state_id=c1, tree_sha=t1),
+    ]
+    out = tmp_path / "o"
+    res = run_export(r, out, events, reader)
+    assert res.leak_scan_passed, res.leaks
+    _, rows = read_csv(out / "MainTable.csv")
+    assert rows[0]["CodeStateSection"] == "<user>-notes.py"
+    assert rows[1]["DestinationCodeStateSection"] == "docs/<user>/a.md"
+    state = out / "CodeStates" / t1[:2] / t1
+    for row, col in ((rows[0], "CodeStateSection"), (rows[1], "DestinationCodeStateSection")):
+        assert (state / row[col]).is_file(), row[col]
+    names = {str(p.relative_to(state)) for p in state.rglob("*") if p.is_file()}
+    assert names == {"<user>-notes.py", "docs/<user>/a.md"}
+    summary = json.loads((out / "X-Export.json").read_text())
+    assert {"code_state": f"{t1[:2]}/{t1}", "path": "<user>.env", "reason": "secret-name"} \
+        in summary["redacted"]
+    assert USER not in json.dumps(summary)
+
+
+def test_aborted_execution_is_error_in_main_table(research, tmp_path):
+    """ProgSnap2's ExecutionResult enum has no extension: X-Aborted (kept in
+    events.db) is exported as Error with the detail in X-Payload."""
+    r = research
+    reader, events, _ = _basic(r)
+    events += [
+        ev(30, "Run.Program", 5000, source="notebook", execution_id="m-1",
+           execution_result="X-Aborted", payload={"X-ExecutionKind": "notebook-cell"}),
+        ev(31, "Run.Program", 5100, source="notebook", execution_id="m-2",
+           execution_result="Success", payload={"X-ExecutionKind": "notebook-cell"}),
+    ]
+    out = tmp_path / "o"
+    run_export(r, out, events, reader)
+    _, rows = read_csv(out / "MainTable.csv")
+    by = {x["EventID"]: x for x in rows}
+    assert by[f"{30:032x}"]["ExecutionResult"] == "Error"
+    assert json.loads(by[f"{30:032x}"]["X-Payload"])["status"] == "aborted"
+    assert by[f"{31:032x}"]["ExecutionResult"] == "Success"
+    assert "status" not in json.loads(by[f"{31:032x}"]["X-Payload"] or "{}")
+    assert {x["ExecutionResult"] for x in rows} <= {"", "Success", "Timeout", "Error", "TestFailed"}
+    assert "X-Aborted" not in (out / "README.txt").read_text()
+
+
+def test_readme_contact_from_options_env_or_placeholder(research, tmp_path, monkeypatch, capsys):
+    r = research
+    reader, events, _ = _basic(r)
+    monkeypatch.delenv("STUDY_CONTACT_NAME", raising=False)
+    monkeypatch.delenv("STUDY_CONTACT_EMAIL", raising=False)
+
+    res = run_export(r, tmp_path / "a", events, reader)
+    readme = (tmp_path / "a" / "README.txt").read_text()
+    assert "Contact: <PLACEHOLDER: contact name> <PLACEHOLDER: contact email>" in readme
+    assert res.contact_placeholder is True
+
+    res = run_export(r, tmp_path / "b", events, reader, contact_name="Dr. Study Lead",
+                     contact_email="study-lead@uni.example.edu")
+    readme = (tmp_path / "b" / "README.txt").read_text()
+    assert "Contact: Dr. Study Lead study-lead@uni.example.edu" in readme
+    # The operator's own address is not a leak.
+    assert res.contact_placeholder is False and res.leak_scan_passed, res.leaks
+
+    monkeypatch.setenv("STUDY_CONTACT_NAME", "Env Lead")
+    monkeypatch.setenv("STUDY_CONTACT_EMAIL", "env-lead@uni.example.edu")
+    run_export(r, tmp_path / "c", events, reader)
+    assert "Contact: Env Lead env-lead@uni.example.edu" in (tmp_path / "c" / "README.txt").read_text()
+
+    # CLI options win over the environment; without either, a warning.
+    from services.research import __main__ as cli
+
+    monkeypatch.setattr(r.mods["events"], "iter_events", lambda **kw: iter(list(events)))
+    monkeypatch.setattr(r.export, "GitCodeStateReader", lambda: reader)
+    key = tmp_path / "key"
+    key.write_bytes(KEY)
+    assert cli.main(["export", "--out", str(tmp_path / "d"), "--export-key-file", str(key),
+                     "--contact-name", "Cli Lead", "--contact-email", "cli@uni.example.edu"]) == 0
+    assert "Contact: Cli Lead cli@uni.example.edu" in (tmp_path / "d" / "README.txt").read_text()
+    assert "placeholder contact" not in capsys.readouterr().err
+    monkeypatch.delenv("STUDY_CONTACT_NAME")
+    monkeypatch.delenv("STUDY_CONTACT_EMAIL")
+    assert cli.main(["export", "--out", str(tmp_path / "e"), "--export-key-file", str(key)]) == 0
+    assert "warning: README.txt has a placeholder contact" in capsys.readouterr().err
+
+
+def test_export_endpoint_reports_a_failed_scan_as_partial(research, monkeypatch):
+    r = research
+    from routers import research_export
+
+    reader = FakeReader()
+    reader.add_state(T(1), T(101), {b"notes.py": ("100644", f"# by {USER}\n".encode())})
+    events = [ev(1, "File.Create", 1000, project_id=PID, path="notes.py", code_state_id=T(1))]
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "1")
+    monkeypatch.setattr(r.mods["events"], "iter_events", lambda **kw: iter(list(events)))
+    monkeypatch.setattr(r.mods["events"], "wait_written", lambda timeout=5.0: True)
+    monkeypatch.setenv("STUDY_EXPORT_KEY", "endpoint-key-0123456789")
+    monkeypatch.setattr(r.export, "GitCodeStateReader", lambda: reader)
+    # Code redaction cannot be turned off over HTTP: make the scan fail.
+    real_find = r.mods["redact"].find_leaks
+    monkeypatch.setattr(r.mods["redact"], "find_leaks",
+                        lambda s, idents, home: real_find(s, idents, home) or
+                        (["planted"] if "notes.py" in s else []))
+    monkeypatch.setattr(r.mods["loopback_auth"], "internal_request_authorized",
+                        lambda request, **kw: True)
+    app = FastAPI()
+    app.include_router(research_export.router)
+    body = TestClient(app).post("/api/research/export", json={}).json()
+    assert body["leak_scan_passed"] is False and body["leaks"] >= 1
+    assert body["path"].startswith("exports/") and body["path"].endswith(".partial")
+    root = r.mods["config"].research_root()
+    assert os.path.isdir(os.path.join(root, body["path"]))
+    assert not os.path.exists(os.path.join(root, body["path"][: -len(".partial")]))

@@ -115,7 +115,7 @@ def test_layout_headers_and_metadata(session, tmp_path):
     for f in ("README.txt", "DatasetMetadata.csv", "MainTable.csv", "X-Export.json"):
         assert (out / f).is_file(), f
     assert (out / "CodeStates" / "empty").is_dir()
-    assert not (out / "LinkTables" / "X-BotRequest.csv").exists()  # no --bot-jsonl
+    assert not (out / "LinkTables" / "X-Request.csv").exists()  # no --bot-jsonl
 
     header, table = read_csv(out / "MainTable.csv")
     assert header == MAIN_TABLE_COLUMNS
@@ -289,7 +289,7 @@ def test_crafted_tree_cannot_escape_and_symlinks_are_skipped(session, tmp_path):
 
 
 def _bot_tables(out: Path):
-    lh, link = read_csv(out / "LinkTables" / "X-BotRequest.csv")
+    lh, link = read_csv(out / "LinkTables" / "X-Request.csv")
     rh, rounds = read_csv(out / "Resources" / "X-BotRounds.csv")
     return lh, link, rh, rounds
 
