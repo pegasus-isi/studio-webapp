@@ -583,9 +583,8 @@ directories are not recordable (git tracks files). The full list lives in
 
 ### Research mode
 
-With `STUDIO_RESEARCH_MODE=1` **and** a recorded consent (see "Research
-data"), the tracker changes in four ways; without both it behaves exactly as
-above (a golden test, `tests/test_change_tracking_research_off_golden.py`,
+With `STUDIO_RESEARCH_MODE=1` (see "Research data"), the tracker changes in
+four ways; without it it behaves exactly as above (a golden test, `tests/test_change_tracking_research_off_golden.py`,
 pins commit trees, messages, trailers and `file_changes` rows against v1):
 
 - **One code state per save.** The quiet window drops to
@@ -619,8 +618,8 @@ code state).
 **`file_changes` stays.** It is the history API's index: a cache rebuilt from
 git, re-keyed on project rename and emptied on purge, and it must work with
 research mode off. The research record is a separate append-only table in a
-separate database with a different lifecycle (consent-gated, exported and
-deleted on its own). Folding one into the other would make either the cache
+separate database with a different lifecycle (switched by research mode,
+exported and deleted on its own). Folding one into the other would make either the cache
 undeletable or the research record mutable.
 
 ### Off switch
@@ -643,8 +642,9 @@ participant and the AI agents did, with a snapshot of the project's code after
 every change. It builds on change tracking (the shadow repos are its code
 store) and is off by default. Code: `studio-api/services/research/`, routers
 `routers/research.py` and `routers/research_export.py`, Jupyter hook
-`docker/jupyter/studio_jupyter_research.py`. What is collected, where, and who
-can see it, for an IRB application: `docs/research-data-inventory.md`.
+`docker/jupyter/studio_jupyter_research.py`. What is collected, where, who
+can see it, and how to export or delete one participant's data:
+`docs/research-data-inventory.md`.
 
 ### Architecture
 
@@ -659,8 +659,8 @@ can see it, for an IRB application: `docs/research-data-inventory.md`.
                                                   cap, drop secret keys,
                                                   put_nowait (bounded queue)
                                                           │
-                                         writer thread: consent check,
-                                         regex redaction, INSERT
+                                         writer thread: regex
+                                         redaction, INSERT
                                                           ▼
                                     ~/.studio/research/events.db (append-only)
                                                           │
@@ -669,18 +669,20 @@ can see it, for an IRB application: `docs/research-data-inventory.md`.
                                     ProgSnap2-style dataset directory
 ```
 
-- **The gate.** Nothing is written unless `STUDIO_RESEARCH_MODE=1` and
-  `~/.studio/research/consent.json` holds `status: granted`. Every source
-  calls `events.source_active(<source>)` first and returns when it is false,
-  so with research off no hook does any work and no file under
-  `~/.studio/research` is created.
+- **The switch.** Nothing is written unless `STUDIO_RESEARCH_MODE=1` and the
+  event writer is running (started by the API's lifespan); the same switch
+  turns on research timing in change tracking
+  (`change_tracking.config.research_timing()`). Every source calls
+  `events.source_active(<source>)` first (research mode on, writer running,
+  source enabled) and returns when it is false, so with research off no hook
+  does any work and no file under `~/.studio/research` is created.
 - **The writer.** `events.emit()` is synchronous and cheap: it caps every
   string (64 KiB), drops secret-named keys, sanitises ids and does a
   `put_nowait` on a bounded queue (10 000). It never raises; a full queue drops
   the event and counts it (an `X-Research.Dropped` row is written once the
-  queue recovers). One daemon thread owns the SQLite connection: it re-checks
-  consent before each batch, runs the regex redaction (so raw text exists
-  only in memory, never on disk) and inserts. WAL, `secure_delete=ON`.
+  queue recovers). One daemon thread owns the SQLite connection: it runs the
+  regex redaction (so raw text exists only in memory, never on disk) and
+  inserts. WAL, `secure_delete=ON`.
 - **Append-only.** `BEFORE UPDATE` / `BEFORE DELETE` triggers abort. The only
   way to delete is `events.delete_participant()` / `delete_all()` (CLI
   `delete`), which drops and re-creates the trigger inside one transaction,
@@ -709,8 +711,7 @@ ProgSnap2 names where one fits; `X-` types otherwise. Initiator: `user` →
 
 | Event type | Source | Emitted when | Key fields / payload |
 |---|---|---|---|
-| `Session.Start`, `Session.End` | system | API start (once consented) / shutdown | settings in effect |
-| `X-Research.ConsentGranted` | system | consent granted | `protocol_version` |
+| `Session.Start`, `Session.End` | system | API start / shutdown | settings in effect |
 | `X-Research.Dropped` | system | queue overflow or DB error recovered | `count, reason` |
 | `File.Create`, `File.Edit`, `File.Delete` | files | per path, after its shadow commit | `code_state_id` (commit), `tree_sha`, actor, `request_id`/`conversation_id` for chat tools; `first_observed_ms, n_fs_events, observed, captured, bytes`; `EditType` `GenericEdit`, or `X-Restore` with `restore_source_commit` |
 | `File.Rename` | files | git pairs a delete + create (`-M`) | `path` = old, `dest_path` = new |
@@ -764,7 +765,7 @@ stores `{len, sha256}` instead.
 | `edit_type`, `compile_result`, `compile_message_type` | | same names |
 | `payload` | redacted JSON | `X-Payload` |
 
-### Identity and consent
+### Identity
 
 - **Participant id** = `p_` + HMAC-SHA256(salt, raw)[:16 hex]. Raw =
   `STUDY_PARTICIPANT_ID`, else `JUPYTERHUB_USER`, else `UNKNOWN`. The local
@@ -775,20 +776,9 @@ stores `{len, sha256}` instead.
   random 0600 file `~/.studio/research/salt`. Never derived from
   `STUDIO_INTERNAL_SECRET`, which changes every launch. Empty env values count
   as unset.
-- **Consent (placeholder mechanism).** `consent.json` (0600) holds
-  `{status, protocol_version, recorded_at, participant_id}` and a history of
-  changes. It is written by `python -m services.research consent
-  grant|withdraw|status` or `POST /api/research/consent {"action":
-  "grant"|"withdraw"}` (409 with research mode off). Over HTTP a grant needs
-  `Sec-Fetch-Site: same-origin`, i.e. a Studio page in the participant's
-  browser (403 otherwise): a request without `Origin` passes the
-  cross-origin check, and the AI's `run_command` must not be able to consent.
-  Withdraw is open to every caller. Withdrawal takes effect
-  at once (queued events are dropped). There is no environment variable that
-  stands in for consent. **Placeholders:** the consent text and how it is
-  shown, who records agreement, the IRB protocol id
-  (`<PLACEHOLDER: IRB protocol id>` until `--protocol-version` is given), the
-  study id, retention, and the dataset contact in the export README.
+- **Study id** = `STUDY_ID`, `default` when unset. The dataset contact in
+  the export README comes from `--contact-name/--contact-email` or
+  `STUDY_CONTACT_NAME/STUDY_CONTACT_EMAIL` (a placeholder otherwise).
 
 ### Redaction
 
@@ -826,7 +816,7 @@ the token check, so no token file is created).
   `SubjectID`, `CodeStateRepresentation` Directory), `README.txt` (every `X-`
   column and value documented; contact from `--contact-name/--contact-email`
   or `STUDY_CONTACT_NAME/STUDY_CONTACT_EMAIL`, else placeholders and a
-  warning; IRB placeholder), `X-Export.json`
+  warning), `X-Export.json`
   (counts, skipped files).
 - `CodeStates/<tree[:2]>/<tree>/…`: the project files at each code state,
   deduplicated by tree, with the same redaction applied in place (line
@@ -918,7 +908,7 @@ the token check, so no token file is created).
 
 | Variable | Default | Effect |
 |---|---|---|
-| `STUDIO_RESEARCH_MODE` | `0` | `1` enables the log (still needs consent) |
+| `STUDIO_RESEARCH_MODE` | `0` | `1` enables the log |
 | `STUDIO_CHANGE_TRACKING` | `1` | `0` also stops code states and file events |
 | `STUDIO_RESEARCH_SOURCES` | `files,chat,workflows,notebook,bot` | sources recorded |
 | `STUDIO_RESEARCH_EDITOR_EVENTS`, `STUDIO_RESEARCH_TERMINAL_EVENTS` | `0` | optional sources |

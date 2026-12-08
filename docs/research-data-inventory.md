@@ -1,39 +1,26 @@
 # Research data inventory
 
-Input for the IRB application for studies that run Pegasus AI Studio in
-research mode. It lists what is collected, where it is stored, who can reach
-it, and how to export or delete one participant's data. Design and the data
-dictionary are in `SPEC.md`, section "Research data".
+What Pegasus AI Studio collects in research mode, where it is stored, who
+can reach it, and how to export or delete one participant's data. Design and
+the data dictionary are in `SPEC.md`, section "Research data".
 
-> **Placeholders.** Anything marked `<PLACEHOLDER: …>` needs a decision by the
-> study team and the IRB. The software does not supply consent wording, IRB
-> language or retention periods. The full list is at the end.
+> **Placeholders.** Anything marked `<PLACEHOLDER: …>` is a deployment
+> decision the software does not make. The list is at the end.
 
 ## 1. When anything is collected
 
-Research data is written only when **both** hold:
+Research data is written only when the container runs with
+`STUDIO_RESEARCH_MODE=1`. Each source can be switched off on its own
+(`STUDIO_RESEARCH_SOURCES`; editor and terminal events have their own opt-in
+flags, see section 2).
 
-1. the container runs with `STUDIO_RESEARCH_MODE=1`, and
-2. a consent record with status `granted` exists for the participant in that
-   container (`~/.studio/research/consent.json`).
+Restarting the container without `STUDIO_RESEARCH_MODE=1` stops writing.
+It does not delete what was already recorded; deletion is a separate step
+(section 7).
 
-Consent is currently recorded by a **placeholder mechanism**: an operator runs
-`python -m services.research consent grant --protocol-version <id>` inside the
-container, or the participant's own browser session calls
-`POST /api/research/consent` (a grant over HTTP is accepted only from a Studio
-page, `Sec-Fetch-Site: same-origin`, so a script or AI tool running in the
-container cannot grant on the participant's behalf). `<PLACEHOLDER: the consent form, how it is
-presented, and who records the participant's agreement>`.
-
-Withdrawal (`consent withdraw`, or `POST /api/research/consent
-{"action":"withdraw"}`) stops writing at once; events still queued in memory
-are dropped. Withdrawal does not delete what was already recorded; deletion is
-a separate step (section 5).
-
-Without research mode or without consent, Studio's file history (change
-tracking v1) keeps working exactly as before. That history is a product
-feature for the user and exists whether or not they take part in a study
-(section 3.3).
+Without research mode, Studio's file history (change tracking v1) keeps
+working exactly as before. That history is a product feature for the user and
+exists whether or not they take part in a study (section 3.3).
 
 ## 2. What is collected
 
@@ -66,7 +53,6 @@ When the deployment routes chat through the PegasusAI Bot Server
 username**, full prompts and responses, and cell source code. That store is
 outside Studio and outside this inventory's controls; it is joined to Studio's
 export only by request id, and only the fields listed in §6 are carried over.
-`<PLACEHOLDER: retention and access rules for the Bot Server's MongoDB>`.
 
 ## 3. Where it is stored
 
@@ -76,7 +62,6 @@ deployment, `./studio-home/` on the Docker host).
 | What | Path (inside the container) | Format | Permissions |
 |---|---|---|---|
 | Event log | `~/.studio/research/events.db` | SQLite, one append-only `events` table (updates and deletes are refused by triggers) | file 0600, directory 0700 |
-| Consent record | `~/.studio/research/consent.json` | JSON: status, protocol version, time, pseudonymous id | 0600 |
 | Salt for the participant id (if `STUDY_SALT` is not set) | `~/.studio/research/salt` | random bytes | 0600 |
 | Export key (if `STUDY_EXPORT_KEY` is not set) | `~/.studio/research/export.key` | random bytes | 0600 |
 | Code states (file history) | `~/.studio/history/<project>.git` | bare git repositories | 0700 |
@@ -140,8 +125,8 @@ one per burst of saves).
 - **Exports** are produced only from inside the container (the CLI, or the
   loopback-only, token-protected `POST /api/research/export`); they are not
   reachable through the web proxy.
-- `<PLACEHOLDER: named roles on the study team who may receive exports, where
-  exports are kept, and for how long>`.
+- `<PLACEHOLDER: named roles on the study team who may receive exports, and
+  where exports are kept>`.
 
 ## 6. Export
 
@@ -166,8 +151,8 @@ session and export.
 
 ## 7. Deleting one participant's data
 
-1. Withdraw consent so nothing new is written:
-   `python3 -m services.research consent withdraw`.
+1. Stop new writes for that participant: restart their container without
+   `STUDIO_RESEARCH_MODE=1` (or stop it).
 2. Delete their events:
    `python3 -m services.research delete --participant self --reason request --yes`
    (`--participant p_…` for a specific id in a shared log). This is the only
@@ -187,18 +172,13 @@ Deleting the whole container home volume removes everything Studio holds.
 
 ## 8. Retention
 
-`<PLACEHOLDER: retention period for events.db, code states and exports, and
-who performs deletion at the end of the study>`. The software deletes nothing
-on a schedule.
+The software deletes nothing on a schedule: events, code states and exports
+stay until they are deleted as in section 7 or the home volume is removed.
 
 ## Placeholders needing a decision
 
-1. Consent form wording, presentation, and who records agreement (§1).
-2. IRB protocol id stored with each consent record (`--protocol-version`).
-3. Study id (`STUDY_ID`).
-4. Retention period and end-of-study deletion owner (§8).
-5. Roles allowed to receive exports, storage location and lifetime (§5).
-6. Whether exports get manual review before release (§4).
-7. Retention and access for the Bot Server's MongoDB (§2).
-8. Procedure for deleting copies outside the container (§7).
-9. Dataset contact name and email in the export's `README.txt`.
+1. Study id (`STUDY_ID`; `default` when unset).
+2. Roles allowed to receive exports, and where exports are stored (§5).
+3. Whether exports get manual review before release (§4).
+4. Procedure for deleting copies outside the container (§7).
+5. Dataset contact name and email in the export's `README.txt`.
