@@ -14,6 +14,7 @@ pytest.importorskip("loopback_auth")
 
 from tests.research_support import (  # noqa: E402
     RAW_USER,
+    SAME_ORIGIN,
     SK_ANT,
     events_list,
     of_type,
@@ -41,7 +42,7 @@ def _client(rapp, **env):
 
 
 def _grant(c) -> None:
-    r = c.post("/api/research/consent", json={"action": "grant"})
+    r = c.post("/api/research/consent", json={"action": "grant"}, headers=SAME_ORIGIN)
     assert r.status_code == 200, r.text
     from services.research import events
 
@@ -82,7 +83,8 @@ def test_status_research_off(rapp, monkeypatch):
         assert r.status_code == 200
         s = r.json()
         assert s["research_mode"] is False and s["active"] is False
-        assert c.post("/api/research/consent", json={"action": "grant"}).status_code == 409
+        assert c.post("/api/research/consent", json={"action": "grant"},
+                      headers=SAME_ORIGIN).status_code == 409
         assert c.get("/api/research/events").status_code == 404
     assert not (rapp.home / ".studio" / "research").exists()
 
@@ -102,7 +104,8 @@ def test_status_and_consent_flow(rapp):
         assert isinstance(s["queue"], dict)
 
         r = c.post("/api/research/consent", json={"action": "grant",
-                                                  "protocol_version": "IRB-2026-117"})
+                                                  "protocol_version": "IRB-2026-117"},
+                   headers=SAME_ORIGIN)
         assert r.status_code == 200, r.text
         s = c.get("/api/research/status").json()
         assert s["active"] is True
@@ -114,14 +117,38 @@ def test_status_and_consent_flow(rapp):
         assert s["active"] is False and s["consent"]["status"] == "withdrawn"
 
         for bad in ({"action": "maybe"}, {}, {"action": "grant", "protocol_version": "x" * 200}):
-            assert c.post("/api/research/consent", json=bad).status_code == 422, bad
+            assert c.post("/api/research/consent", json=bad,
+                          headers=SAME_ORIGIN).status_code == 422, bad
+
+
+def test_consent_grant_needs_a_studio_page_withdraw_does_not(rapp):
+    """No Origin passes CrossOriginWriteMiddleware (curl, an AI run_command):
+    such a caller must not be able to grant. Withdraw stays open to anyone."""
+    from services.research import consent
+
+    with _client(rapp) as c:
+        for headers in ({}, {"Sec-Fetch-Site": "none"}, {"Sec-Fetch-Site": "same-site"},
+                        {"Sec-Fetch-Site": "cross-site"}):
+            r = c.post("/api/research/consent", json={"action": "grant"}, headers=headers)
+            assert r.status_code == 403, (headers, r.status_code)
+        assert consent.read() is None
+        assert c.get("/api/research/status").json()["active"] is False
+
+        r = c.post("/api/research/consent", json={"action": "grant"}, headers=SAME_ORIGIN)
+        assert r.status_code == 200, r.text
+        assert r.json()["consent"]["status"] == "granted"
+
+        # Withdraw: no header needed.
+        r = c.post("/api/research/consent", json={"action": "withdraw"})
+        assert r.status_code == 200, r.text
+        assert r.json()["consent"]["status"] == "withdrawn"
 
 
 def test_consent_is_a_browser_write(rapp):
     """CrossOriginWriteMiddleware applies: a foreign Origin cannot grant."""
     with _client(rapp) as c:
         r = c.post("/api/research/consent", json={"action": "grant"},
-                   headers={"Origin": "https://evil.example.org"})
+                   headers={"Origin": "https://evil.example.org", **SAME_ORIGIN})
         assert r.status_code == 403
         assert c.get("/api/research/status").json()["active"] is False
 

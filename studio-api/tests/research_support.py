@@ -42,6 +42,10 @@ PEM_BODY_LINE = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gu
 
 STUDY_SALT = "test-study-salt-0001"
 
+#: What a browser sends on a request from a Studio page; a consent grant over
+#: HTTP requires it (routers/research.py).
+SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
+
 #: Strings that must never appear in anything research writes for export.
 FORBIDDEN = (RAW_USER, EMAIL, AWS_KEY, SK_ANT, SK_OPENAI, GHP, PEM_BODY_LINE,
              "BEGIN RSA PRIVATE KEY")

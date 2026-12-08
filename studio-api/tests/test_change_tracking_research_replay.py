@@ -161,7 +161,8 @@ def _run_session(rapp, monkeypatch) -> Path:
 
     home = rapp.home
     with rapp.client() as c:
-        r = c.post("/api/research/consent", json={"action": "grant"})
+        r = c.post("/api/research/consent", json={"action": "grant"},
+                   headers={"Sec-Fetch-Site": "same-origin"})
         assert r.status_code == 200, r.text
         wait_for(events.active, timeout=5)
         no_command_approval(c)

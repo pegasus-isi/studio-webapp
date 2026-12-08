@@ -1,7 +1,8 @@
 """Research instrument endpoints (``/api/research``).
 
 * ``GET /status`` — always 200; what is on and whether consent is recorded.
-* ``POST /consent`` — grant / withdraw (409 when research mode is off).
+* ``POST /consent`` — grant / withdraw (409 when research mode is off). A
+  grant must come from a Studio page (``Sec-Fetch-Site: same-origin``).
 * ``GET /events`` — this participant's own events (404 when research is off).
 * ``POST /ingest`` — loopback + token only: notebook cell executions from the
   Jupyter server's websocket recorder.
@@ -95,9 +96,20 @@ class ConsentBody(BaseModel):
 
 
 @router.post("/consent")
-async def set_consent(body: ConsentBody) -> dict[str, Any]:
+async def set_consent(body: ConsentBody, request: Request) -> dict[str, Any]:
     if not config.research_mode():
         raise HTTPException(status_code=409, detail="Research mode is off")
+    # CrossOriginWriteMiddleware lets a request with no Origin through (curl,
+    # the MCP client), and so would anything running as the user — the AI's
+    # run_command included, which must not be able to consent on the
+    # participant's behalf. Only a browser sets Sec-Fetch-Site, and a page
+    # cannot forge it, so "same-origin" means a Studio page the participant
+    # clicked in. Withdrawing stays open to every caller; the operator path
+    # for a grant is `python -m services.research consent grant`.
+    if body.action == "grant" and request.headers.get("sec-fetch-site") != "same-origin":
+        log.info("research_consent_grant_rejected",
+                 sec_fetch_site=(request.headers.get("sec-fetch-site") or "")[:32])
+        raise HTTPException(status_code=403, detail="Consent must be granted from Studio")
     try:
         if body.action == "grant":
             await asyncio.to_thread(consent.grant, protocol_version=body.protocol_version)

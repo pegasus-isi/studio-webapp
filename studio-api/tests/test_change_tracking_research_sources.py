@@ -53,7 +53,10 @@ def rapp(tracking, monkeypatch):
 def _grant(c) -> None:
     from services.research import events
 
-    assert c.post("/api/research/consent", json={"action": "grant"}).status_code == 200
+    from tests.research_support import SAME_ORIGIN
+
+    assert c.post("/api/research/consent", json={"action": "grant"},
+                  headers=SAME_ORIGIN).status_code == 200
     wait_for(events.active, timeout=5)
 
 
