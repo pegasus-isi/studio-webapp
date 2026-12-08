@@ -5,6 +5,7 @@ import {
   countByActor,
   diffStat,
   parseDiff,
+  pickFileSection,
   sourceLabel,
   versionBeforeDelete,
 } from "./history";
@@ -102,6 +103,42 @@ describe("parseDiff", () => {
 
   it("returns nothing for an empty diff", () => {
     expect(parseDiff("")).toEqual([]);
+  });
+});
+
+describe("pickFileSection", () => {
+  const commit = [
+    "diff --git a/notes.txt b/notes.txt",
+    "index 1..2 100644",
+    "--- a/notes.txt",
+    "+++ b/notes.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "diff --git a/geometry.py b/shapes.py",
+    "similarity index 90%",
+    "rename from geometry.py",
+    "rename to shapes.py",
+    "@@ -5 +5,2 @@",
+    " x",
+    "+# TODO: units",
+  ].join("\n");
+
+  it("cuts out the section that renamed to the path", () => {
+    const section = pickFileSection(commit, "shapes.py");
+    expect(section.startsWith("diff --git a/geometry.py b/shapes.py")).toBe(true);
+    expect(section).not.toContain("notes.txt");
+    expect(diffStat(parseDiff(section))).toEqual({ added: 1, removed: 0 });
+  });
+
+  it("finds a plain section by its header", () => {
+    const section = pickFileSection(commit, "notes.txt");
+    expect(diffStat(parseDiff(section))).toEqual({ added: 1, removed: 1 });
+    expect(section).not.toContain("shapes.py");
+  });
+
+  it("returns everything when no section matches", () => {
+    expect(pickFileSection(commit, "other.py")).toBe(commit);
   });
 });
 

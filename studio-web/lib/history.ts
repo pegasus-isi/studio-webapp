@@ -126,6 +126,33 @@ export function parseDiff(text: string): DiffLine[] {
 }
 
 /**
+ * One file's section of a multi-file `git diff`.
+ *
+ * Needed for renames: the API's `path` filter becomes a git pathspec, and a
+ * pathspec naming only the new path hides the old one from rename detection,
+ * so a 90%-similar rename comes back as "whole file added". Asking for the
+ * commit's full diff and cutting out the section that renamed *to* `path`
+ * shows what actually changed. Falls back to a section whose header names
+ * `b/<path>`, then to the whole text, so a quoting difference degrades to
+ * "too much shown" rather than "nothing shown".
+ */
+export function pickFileSection(text: string, path: string): string {
+  const sections: string[][] = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("diff --git ") || sections.length === 0) {
+      sections.push([]);
+    }
+    sections[sections.length - 1].push(line);
+  }
+  const byRename = sections.find((s) => s.includes(`rename to ${path}`));
+  const byHeader = sections.find(
+    (s) => s[0]?.startsWith("diff --git ") && s[0].endsWith(` b/${path}`)
+  );
+  const hit = byRename ?? byHeader;
+  return hit ? hit.join("\n") : text;
+}
+
+/**
  * The commit holding the last version of a deleted file.
  *
  * A delete row's own commit no longer has the file, so "restore this version"
