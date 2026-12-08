@@ -19,6 +19,14 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("STUDIO_SCAN_DIR", tempfile.mkdtemp())
 
 
+def pytest_configure(config):
+    # A background subprocess that outlives its test's event loop is reported
+    # only as a warning, and CI showed the warning's traceback as red failure
+    # annotations on a job that passed (#715). As an error, a new leak fails
+    # the test it surfaces in, with the transport named in the message.
+    config.addinivalue_line("filterwarnings", "error::pytest.PytestUnraisableExceptionWarning")
+
+
 @pytest.fixture(autouse=True)
 def _no_schedd_nudge(request, monkeypatch):
     """No background condor_reschedule from code under test (#494).
@@ -33,6 +41,28 @@ def _no_schedd_nudge(request, monkeypatch):
     import services.schedd as sd
 
     monkeypatch.setattr(sd, "nudge", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_chat_engine_restart(request, monkeypatch):
+    """No background `supervisorctl restart opencode` from code under test (#715).
+
+    The LLM propagator restarts the chat engine, never awaited, whenever the
+    generated opencode.json changed, which under test is every app startup
+    and provider save. Each test's event loop then closed under a running
+    supervisorctl (CI installs supervisor), and its transport was collected
+    later as "Event loop is closed": 284 of them a run, shown by CI as red
+    failure annotations on a job that passed. test_opencode_server tests
+    restart() itself; test_opencode_engine_restart installs its own fake.
+    """
+    if request.node.module.__name__.endswith("test_opencode_server"):
+        return
+    from services import opencode_server
+
+    async def no_restart() -> bool:
+        return False
+
+    monkeypatch.setattr(opencode_server, "restart", no_restart)
 
 
 @pytest.fixture
