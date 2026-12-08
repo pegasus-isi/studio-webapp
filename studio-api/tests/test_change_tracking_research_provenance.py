@@ -143,6 +143,11 @@ def test_history_endpoint(repo, monkeypatch):
     monkeypatch.setenv("STUDIO_CHANGE_TRACKING_POLL_S", "3600")
     monkeypatch.setenv("STUDIO_DEFAULT_TOOLS", "")
     monkeypatch.setenv("STUDIO_MARKETPLACE_ENRICH", "0")
+    # routers.files freezes WORKSPACE_ROOT from $HOME at first import (see
+    # conftest's `client`); the history router's path checks go through it.
+    import routers.files
+
+    monkeypatch.setattr(routers.files, "WORKSPACE_ROOT", str(repo["ws"].parent))
     main.db = Database(db_path=str(repo["ws"].parent / "studio.db"))
     with TestClient(main.app) as c:
         url = "/api/history/p/provenance"

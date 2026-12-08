@@ -911,9 +911,21 @@ class ChangeTracker:
     def _tick(self) -> None:
         mono = time.monotonic()
         quiet, max_wait = config.quiet_s(), config.max_wait_s()
+        now = time.time()
         for pid, p in list(self._pending.items()):
             if mono - p.last_mono < quiet and mono - p.first_mono < max_wait:
-                continue
+                # Research: a busy sibling (a log written every 100 ms) keeps
+                # the batch from going quiet, and the split rule in _on_hints
+                # only fires once the path's NEXT save is already on disk, so
+                # the earlier save's bytes would be lost (two saves, one code
+                # state). Seal as soon as any path of the batch has been quiet
+                # for a full window: its snapshot is then taken before it can
+                # change again. The cost is an extra snapshot of the busy
+                # sibling, which max_wait would take anyway.
+                if not (p.research and any(
+                    now - evs[-1][0] >= quiet for evs in p.events.values() if evs
+                )):
+                    continue
             if mono - p.first_mono < WINDOW_MAX_DEFER_S and (
                 self._window_open(pid, scoped_only=True) if p.research
                 else self._window_open(pid)
