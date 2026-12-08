@@ -1,5 +1,6 @@
 "use client";
 
+import { statusLabel } from "@/lib/vocabulary";
 import { useEffect, useMemo, useState } from "react";
 import {
   useWorkflowProjects,
@@ -541,7 +542,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
                 statusColor(project.status)
               )}
             >
-              {project.status}
+              {statusLabel(project.status)}
             </span>
           </span>
         </div>
@@ -691,7 +692,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
                           statusColor(run.status)
                         )}
                       >
-                        {run.status}
+                        {statusLabel(run.status)}
                       </span>
                       <button
                         type="button"
