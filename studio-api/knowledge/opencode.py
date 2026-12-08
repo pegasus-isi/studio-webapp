@@ -144,6 +144,23 @@ def _studio_mcp_url() -> str:
     return f"http://127.0.0.1:{port}/api/mcp"
 
 
+# The key the Pegasus MCP server is registered under in the generated config;
+# OpenCode prefixes its tools with it.
+_PEGASUS_MCP_SERVER = "pegasus"
+
+
+def _pegasus_write_permission_keys() -> list[str]:
+    """OpenCode's permission keys for the Pegasus tools that write."""
+    from services.chat_tools import WRITE_TOOLS
+
+    def sanitize(s: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9_-]", "_", s)
+
+    return sorted(
+        f"{sanitize(_PEGASUS_MCP_SERVER)}_{sanitize(t)}" for t in WRITE_TOOLS
+    )
+
+
 def _studio_mcp_headers() -> dict[str, Any]:
     """The proxy-stamped secret, when this session runs behind the gate.
 
@@ -341,6 +358,13 @@ class OpenCodeAdapter(KnowledgeAdapter):
         # Studio and turning them into prompts would make the panel unusable.
         require_approval = llm_config.get("require_command_approval", True)
         permission = {"bash": "ask" if require_approval else "allow"}
+        # The Pegasus MCP tools that write (chat_tools.WRITE_TOOLS: restoring
+        # a project to an earlier version) are asked every time, whatever the
+        # shell setting, as in the builtin loop. OpenCode asks permission for
+        # every MCP call under the tool's own key, `<server>_<tool>` with
+        # anything outside [A-Za-z0-9_-] turned into "_" (checked against
+        # opencode 1.18.29); unlisted keys default to allow.
+        permission.update({key: "ask" for key in _pegasus_write_permission_keys()})
 
         config = {
             "$schema": "https://opencode.ai/config.json",
@@ -363,12 +387,15 @@ class OpenCodeAdapter(KnowledgeAdapter):
                     "enabled": True,
                 },
                 # This Studio's own workflow tools (#367): the user's projects
-                # and runs, live job status, a failure diagnosis, run outputs.
-                # The other two servers are documentation; this one is the
-                # session's actual state, which is what makes "why did this run
-                # fail?" answerable without the user pasting anything.
+                # and runs, live job status, a failure diagnosis, run outputs,
+                # and a project's change history with restoring an earlier
+                # version. The other two servers are documentation; this one is
+                # the session's actual state, which is what makes "why did this
+                # run fail?" answerable without the user pasting anything.
                 #
-                # Loopback, and read-only. On the hosted path studio-api has
+                # Loopback. Read-only except the restore tool, which the
+                # permission block above makes OpenCode ask about every time.
+                # On the hosted path studio-api has
                 # no auth of its own — an upstream ingress authenticates the
                 # browser — and the engine runs in this pod as this user.
                 #
@@ -378,7 +405,7 @@ class OpenCodeAdapter(KnowledgeAdapter):
                 # the engine has to present the secret itself, or every Pegasus
                 # tool returns 403 and the chat quietly loses the ability to
                 # answer anything about the user's own runs.
-                "pegasus": {
+                _PEGASUS_MCP_SERVER: {
                     "type": "remote",
                     "url": _studio_mcp_url(),
                     "enabled": True,
