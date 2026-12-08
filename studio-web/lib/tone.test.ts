@@ -20,6 +20,8 @@ describe("statusTone", () => {
 
   it("does not show a step an ended run left behind as waiting or failed", () => {
     expect(statusTone("unfinished")).toBe("off");
+    // A run someone removed from the queue is over without failing (#687).
+    expect(statusTone("removed")).toBe("off");
   });
 
   it("maps failures to error and unknown states to off", () => {

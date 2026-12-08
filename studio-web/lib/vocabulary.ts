@@ -250,6 +250,9 @@ function describeSite(s: {
  * - `unfinished` → "Did not finish": a step that was waiting, stuck, running
  *   or never started when its run ended. One phrase that is true of all four;
  *   "Unfinished" alone reads as work still in progress.
+ * - `removed` → "Removed": a run taken out of the queue (Remove from Queue,
+ *   pegasus-remove, condor_rm), #687. The same word as the button, and not
+ *   "failed": nothing went wrong, so it needs no attention either.
  */
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   held: "Stuck",
@@ -260,6 +263,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   planned: "Ready to run",
   planning: "Preparing",
   unfinished: "Did not finish",
+  removed: "Removed",
 };
 
 /**

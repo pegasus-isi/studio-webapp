@@ -226,9 +226,10 @@ def test_killed_dagman_the_schedd_requeued_is_alive(tmp_path):
     assert dagman_job_log_status(str(tmp_path)) is None
 
 
-def test_removed_dagman_is_failed(tmp_path):
+def test_removed_dagman_is_removed(tmp_path):
+    """009 is condor_rm / pegasus-remove: the user stopped it (#687)."""
     _job_log(tmp_path, _SUBMITTED, _KILLED_AND_REQUEUED, _REMOVED)
-    assert dagman_job_log_status(str(tmp_path)) == "failed"
+    assert dagman_job_log_status(str(tmp_path)) == "removed"
 
 
 def test_terminated_dagman_reads_its_return_value(tmp_path):
@@ -245,7 +246,7 @@ def test_resubmission_after_an_ending_is_alive_again(tmp_path):
     assert dagman_job_log_status(str(tmp_path)) is None
 
 
-def test_killed_restarted_then_removed_run_reads_failed(tmp_path):
+def test_killed_restarted_then_removed_run_reads_removed(tmp_path):
     """Trial case zombie2. The DB ends on the restart's WORKFLOW_STARTED and
     dagman.out has two STARTING UP banners and no EXITING line, so neither
     can say the run is over; before the last-state rule it read "failed"
@@ -261,9 +262,101 @@ def test_killed_restarted_then_removed_run_reads_failed(tmp_path):
     assert get_run_status(run_dir) == "running"
 
     _job_log(run_dir, _SUBMITTED, _KILLED_AND_REQUEUED, _REMOVED)
-    assert dagman_exit_status(run_dir) == "failed"
+    assert dagman_exit_status(run_dir) == "removed"
+    assert get_run_status(run_dir) == "removed"
+    assert _detail(run_dir)["status"] == "removed"
+
+
+# --- a run the user removed (#687) ---------------------------------------------
+
+# pm-held/submit/run0006 after pegasus-remove: monitord recorded the removal
+# as an ordinary termination with status 2.
+_REMOVED_RUN = [
+    ("WORKFLOW_STARTED", 1794330327.0, 0, None),
+    ("WORKFLOW_TERMINATED", 1794330376.0, 0, 2),
+]
+
+_DAGMAN_OUT_RM = (
+    "12/01/26 10:00:00 ** condor_scheduniv_exec.112.0 (CONDOR_DAGMAN) STARTING UP\n"
+    "12/01/26 10:05:00 Received SIGUSR1\n"
+    "12/01/26 10:05:00 DAG status: 4 (DAG_STATUS_RM)\n"
+    "12/01/26 10:05:00 Of 3 nodes total:\n"
+    "12/01/26 10:05:00 **** condor_scheduniv_exec.112.0 (condor_DAGMAN) pid 1 "
+    "EXITING WITH STATUS 2\n"
+)
+
+
+def _dagman_out(run_dir: str, text: str) -> None:
+    with open(os.path.join(run_dir, "pm-zombie-0.dag.dagman.out"), "w") as f:
+        f.write(text)
+
+
+def test_run_removed_by_the_user_reads_removed_not_failed(tmp_path):
+    run_dir = str(tmp_path)
+    _flat_run(run_dir, _REMOVED_RUN)
+    _dagman_out(run_dir, _DAGMAN_OUT_RM)
+    _job_log(run_dir, _SUBMITTED, _REMOVED)
+    assert get_run_status(run_dir) == "removed"
+    detail = _detail(run_dir)
+    assert detail["status"] == "removed"
+    # Its steps are over, as for any ended run, and none of them failed.
+    assert detail["failed_jobs"] == 0
+    assert detail["running_jobs"] == 0 and detail["queued_jobs"] == 0
+
+
+def test_dagman_out_alone_names_a_removal(tmp_path):
+    """The schedd's job log may be gone or rotated; dagman.out still says."""
+    run_dir = str(tmp_path)
+    _flat_run(run_dir, _REMOVED_RUN)
+    _dagman_out(run_dir, _DAGMAN_OUT_RM)
+    assert dagman_exit_status(run_dir) == "removed"
+    assert get_run_status(run_dir) == "removed"
+
+
+def test_a_real_failure_stays_failed(tmp_path):
+    """Same TERMINATED 2, but DAGMan exited because a node failed."""
+    run_dir = str(tmp_path)
+    _flat_run(run_dir, _REMOVED_RUN)
+    _dagman_out(
+        run_dir,
+        "** condor_scheduniv_exec.112.0 (CONDOR_DAGMAN) STARTING UP\n"
+        "DAG status: 2 (DAG_STATUS_NODE_FAILED)\n"
+        "**** condor_scheduniv_exec.112.0 (condor_DAGMAN) pid 1 EXITING WITH STATUS 1\n",
+    )
+    _job_log(run_dir, _SUBMITTED, _terminated("Normal termination (return value 1)"))
     assert get_run_status(run_dir) == "failed"
     assert _detail(run_dir)["status"] == "failed"
+
+
+def test_a_removal_before_a_rescue_rerun_does_not_carry_over(tmp_path):
+    """Removed, then re-run with pegasus-run, and that session failed: the
+    removal was the earlier session's, so the run failed."""
+    run_dir = str(tmp_path)
+    _flat_run(run_dir, _REMOVED_RUN)
+    _dagman_out(
+        run_dir,
+        _DAGMAN_OUT_RM
+        + "** condor_scheduniv_exec.160.0 (CONDOR_DAGMAN) STARTING UP\n"
+        "DAG status: 2 (DAG_STATUS_NODE_FAILED)\n"
+        "**** condor_scheduniv_exec.160.0 (condor_DAGMAN) pid 2 EXITING WITH STATUS 1\n",
+    )
+    _job_log(
+        run_dir,
+        _SUBMITTED,
+        _REMOVED,
+        _SUBMITTED.replace("112", "160"),
+        _terminated("Normal termination (return value 1)"),
+    )
+    assert get_run_status(run_dir) == "failed"
+
+
+def test_killed_and_restarted_run_that_succeeded_is_not_removed(tmp_path):
+    """TERMINATED 2 then TERMINATED 0: the schedd restarted DAGMan."""
+    run_dir = str(tmp_path)
+    _flat_run(run_dir, _RESTARTED_OK)
+    _job_log(run_dir, _SUBMITTED, _KILLED_AND_REQUEUED, _terminated(
+        "Normal termination (return value 0)"))
+    assert get_run_status(run_dir) == "succeeded"
 
 
 def test_dagman_out_verdict_is_not_overridden_by_the_job_log(tmp_path):

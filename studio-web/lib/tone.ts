@@ -49,6 +49,8 @@ export function statusTone(status: string): StatusTone {
     // A step its run ended without: not waiting for anything (so not warn)
     // and not a failure of its own (so not error).
     case "unfinished":
+    // A run someone took out of the queue (#687): over, and nothing failed.
+    case "removed":
       return "off";
     default:
       return "off";
