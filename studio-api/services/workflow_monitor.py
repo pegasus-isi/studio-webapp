@@ -14,7 +14,12 @@ from services.event_reader import jobs as event_jobs
 from services.event_reader import read_events
 from services.event_reader import workflow_detail as event_detail
 from services.procutil import communicate_or_kill
-from services.workflow_scanner import dagman_exit_status, get_run_status_async
+from services.event_reader import RUN_ENDED
+from services.workflow_scanner import (
+    dagman_exit_status,
+    get_run_status_async,
+    settle_removed,
+)
 
 log = structlog.get_logger()
 
@@ -52,6 +57,12 @@ async def get_workflow_detail(run_dir: str) -> dict[str, Any]:
         terminal = await loop.run_in_executor(None, dagman_exit_status, run_dir)
         if terminal:
             detail["status"] = terminal
+    elif detail.get("status") == "failed":
+        # A removed run's records read failed (TERMINATED 2); DAGMan's own
+        # files tell the two apart (#687).
+        detail["status"] = await loop.run_in_executor(
+            None, settle_removed, "failed", run_dir
+        )
     return detail
 
 
@@ -131,7 +142,7 @@ async def _poll_detail(run_dir: str) -> AsyncGenerator[dict[str, Any], None]:
             prev_stats = stats
 
             # Stop if workflow is done
-            if stats.get("status") in ("succeeded", "failed"):
+            if stats.get("status") in RUN_ENDED:
                 yield {"type": "workflow_complete", "status": stats["status"]}
                 return
 

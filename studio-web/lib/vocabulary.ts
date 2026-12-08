@@ -8,13 +8,14 @@
  * where every user-facing term is decided, so a later change of mind is one
  * edit rather than a grep across 60 components.
  *
- * ## Not yet consumed
+ * ## What is consumed
  *
- * Nothing imports this yet, deliberately. A merge here deploys to live user
- * pods, so the copy flip ships behind a per-user flag in Phases 1/2/7, after
- * the terminology is validated with real users.
- * Landing the module first lets those phases consume a settled vocabulary
- * instead of inventing one per PR.
+ * The status labels (statusLabel) are: every run and project status badge
+ * renders them, for everyone, with no per-user flag (#724, decided
+ * 2026-12-08). The rest of the module (TERMS, the glossary) is still not
+ * imported. It was meant to ship behind a per-user flag after the
+ * terminology was validated with real users; landing the module first lets
+ * that work consume a settled vocabulary instead of inventing one per PR.
  *
  * ## Translate jargon, not English
  *
@@ -250,6 +251,9 @@ function describeSite(s: {
  * - `unfinished` → "Did not finish": a step that was waiting, stuck, running
  *   or never started when its run ended. One phrase that is true of all four;
  *   "Unfinished" alone reads as work still in progress.
+ * - `removed` → "Removed": a run taken out of the queue (Remove from Queue,
+ *   pegasus-remove, condor_rm), #687. The same word as the button, and not
+ *   "failed": nothing went wrong, so it needs no attention either.
  */
 const STATUS_LABELS: Readonly<Record<string, string>> = {
   held: "Stuck",
@@ -260,6 +264,7 @@ const STATUS_LABELS: Readonly<Record<string, string>> = {
   planned: "Ready to run",
   planning: "Preparing",
   unfinished: "Did not finish",
+  removed: "Removed",
 };
 
 /**

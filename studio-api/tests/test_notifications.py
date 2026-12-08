@@ -277,6 +277,57 @@ def test_seed_does_not_resurrect_cleared_terminal(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def test_removed_run_is_not_reported_as_a_failure(tmp_path, monkeypatch):
+    """#687: a run the user took out of the queue gets no failure alert. Seen
+    already removed (an old run, or one removed while Studio was down) it
+    gets nothing; seen going from running to removed, one quiet notice."""
+    import asyncio
+
+    from db import Database
+    import services.notification_engine as ne
+
+    async def go():
+        db = Database(str(tmp_path / "n.db"))
+        await db.connect()
+        runs = [{
+            "run_dir": str(tmp_path / "run0006"),
+            "run_id": "uuid-6",
+            "run_name": "run0006",
+            "name": "pm-held",
+        }]
+        monkeypatch.setattr(ne, "discover_runs_async", _aconst(runs))
+        state = {"status": "removed"}
+
+        async def fake_detail(run_dir):
+            return {"status": state["status"], "failed_jobs": 0, "total_jobs": 3}
+
+        monkeypatch.setattr(ne, "get_workflow_detail", fake_detail)
+        monkeypatch.setattr(ne, "get_run_status_async", _aconst("removed"))
+
+        eng = ne.NotificationEngine()
+        eng._db = db
+        eng._workspace_root = str(tmp_path)
+        await eng._scan(seed_only=True)
+        assert await db.list_notifications() == []
+
+        eng2 = ne.NotificationEngine()
+        eng2._db = db
+        eng2._workspace_root = str(tmp_path)
+        state["status"] = "running"
+        await eng2._scan(seed_only=True)
+        state["status"] = "removed"
+        await eng2._scan(seed_only=False)
+        notes = await db.list_notifications()
+        assert len(notes) == 1
+        assert "removed" in notes[0]["title"].lower()
+        assert "fail" not in notes[0]["title"].lower()
+        assert notes[0]["severity"] == "info"
+
+        await db.close()
+
+    asyncio.run(go())
+
+
 def test_notify_run_started(tmp_path, monkeypatch):
     """The submit helper raises a 'run started' alert labelled by workflow."""
     import asyncio
