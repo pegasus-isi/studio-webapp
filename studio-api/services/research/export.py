@@ -1155,11 +1155,10 @@ def render_readme(x_columns: Iterable[str], event_types: Iterable[str], study: s
         "Studio change-tracking research export (ProgSnap2)",
         "==================================================",
         "",
-        f"Study: {study or '<PLACEHOLDER: study id>'}",
+        f"Study: {study or 'default'}",
         f"Exported: {exported_at} (UTC)",
         f"Contact: {contact_name or _CONTACT_NAME_PLACEHOLDER} "
         f"{contact_email or _CONTACT_EMAIL_PLACEHOLDER}",
-        "IRB protocol: <PLACEHOLDER: IRB protocol id>",
         "",
         "Format",
         "------",
