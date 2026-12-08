@@ -49,7 +49,6 @@ from typing import Any, AsyncGenerator, Literal
 import structlog
 
 from services import remote_exec, submit_host
-from services.research import sources as _research
 
 log = structlog.get_logger()
 
@@ -378,16 +377,12 @@ class RunFlow:
         stage.status = "running"
         stage.detail = ""
         self._emit({"type": "stage", "stage": stage.as_dict()})
-        _research.workflow_run_stage(self.flow_id, self.project_id, key, "running")
 
     def _finish(self, key: str, status: StageStatus, detail: str = "") -> None:
         stage = self._stage(key)
         stage.status = status
         stage.detail = detail
         self._emit({"type": "stage", "stage": stage.as_dict()})
-        _research.workflow_run_stage(
-            self.flow_id, self.project_id, key, status, detail
-        )
 
     def _line(self, key: str, text: str) -> None:
         """A raw log line from a stage, for the technical-details pane."""
@@ -431,12 +426,6 @@ class RunFlow:
             "run_dir": self.run_dir,
             "failure": self.failure.as_dict() if self.failure else None,
         })
-        # Every exit reaches here, preflight blocks included (they never call
-        # _fail), so the flow's own outcome is recorded once, here.
-        _research.workflow_run_stage(
-            self.flow_id, self.project_id, "flow", self.state,
-            self.failure.cause if self.failure else None,
-        )
 
 
 class RunFlowManager:
@@ -513,7 +502,6 @@ class RunFlowManager:
             "run_flow_started",
             flow_id=flow.flow_id, project_id=project_id, site=site,
         )
-        _research.workflow_run_stage(flow.flow_id, project_id, "flow", "started")
         return flow
 
 
@@ -756,20 +744,10 @@ async def _run_generate(
     # a workflow needing an API key could not run in Studio at all.
     from services import workflow_secrets
 
-    env = await workflow_secrets.subprocess_env()
-    t0 = time.monotonic()
-    # v1 opened no claim window here, so a generator's writes could be
-    # recorded as "unknown". The window is only opened under research timing
-    # (lead's R6): research-off behaviour stays exactly v1's.
-    with _research.generate_window(project_dir):
-        code, output = await _capture(
-            ["python3", generator_file, *args],
-            cwd=project_dir,
-            env=env,
-        )
-    _research.workflow_generate(
-        flow.project_id, via="run_flow", exit_code=code, output=output,
-        started=t0, n_args=len(args), timed_out=code == 124,
+    code, output = await _capture(
+        ["python3", generator_file, *args],
+        cwd=project_dir,
+        env=await workflow_secrets.subprocess_env(),
     )
     _emit_output(flow, "generate", output)
     if code != 0:
@@ -999,10 +977,6 @@ async def _run_plan(
     code, output = await _plan_capture(
         flow, argv, project_dir=project_dir, mode=plan_mode
     )
-    _research.workflow_compile(
-        flow.project_id, via="run_flow", exit_code=code, output=output,
-        site=site, output_site=output_site,
-    )
     _emit_output(flow, "plan", output)
     if code != 0:
         flow._fail("plan", output)
@@ -1028,10 +1002,6 @@ async def _run_submit(
         output_site=output_site,
     )
     output = str(result.get("output") or "")
-    _research.workflow_submit(
-        flow.project_id, result, via="run_flow", site=site,
-        output_site=output_site,
-    )
     _emit_output(flow, "submit", output)
 
     if result.get("status") != "submitted":
