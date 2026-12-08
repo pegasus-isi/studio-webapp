@@ -187,6 +187,7 @@ def summarize(
     # from a fresh setup file ran the same step in 14 seconds. So it counts
     # toward capacity but not as an active request, and is reported apart.
     known = set(by_request)
+    node_list: list[dict[str, Any]] = []
     oldest_start: int | None = None
     oldest_stop: int | None = None
     for ad in slots:
@@ -210,6 +211,7 @@ def summarize(
             agg["total_gpus"] += _num(ad.get("totalslotgpus"))
             gpu_children = ad.get("childgpus") or []
             agg["busy_gpus"] += sum(_num(g) for g in gpu_children) if isinstance(gpu_children, list) else 0
+            node_list.append(_node(ad, untracked=rid not in known))
         start = ad.get("daemonstarttime")
         if isinstance(start, (int, float)) and (oldest_start is None or start < oldest_start):
             oldest_start = int(start)
@@ -269,6 +271,52 @@ def summarize(
         "jobs": {"total": len(jobs), "running": running, "idle": idle, "held": held},
         "oldest_started_at": oldest_start,
         "oldest_retires_at": oldest_stop,
+        "node_list": sorted(node_list, key=lambda n: n["name"]),
+    }
+
+
+def _sum(value: Any) -> int:
+    return sum(_num(v) for v in value) if isinstance(value, list) else 0
+
+
+def _address(my_address: Any) -> str | None:
+    """The address a node connects from, out of its sinful string
+    (<1.2.3.4:5?addrs=1.2.3.4-5+[v6]-5&...>): the first IPv4 in addrs, which
+    for a VM behind NAT is the public one, or the host part otherwise."""
+    text = str(my_address or "")
+    m = re.search(r"addrs=([0-9.]+)-", text) or re.match(r"<([0-9.]+):", text)
+    return m.group(1) if m else None
+
+
+def _node(ad: dict[str, Any], *, untracked: bool) -> dict[str, Any]:
+    """One node of the annex, from its partitionable slot (keys lowered).
+
+    What a user needs to tell their nodes apart and to see why one takes no
+    work: a step asks for 5 GB of disk and often 2 to 4 GB of memory, and a
+    node that cannot hold that never gets one, without a word (#704).
+    """
+    name = str(ad.get("machine") or str(ad.get("name") or "").split("@")[-1] or "?")
+    start = ad.get("daemonstarttime")
+    stop = ad.get("daemonstoptime")
+    return {
+        "name": name,
+        "os": str(ad.get("opsysandver") or "") or None,
+        "arch": str(ad.get("arch") or "") or None,
+        "address": _address(ad.get("myaddress")),
+        "cpus": _num(ad.get("totalslotcpus")),
+        "busy_cpus": _sum(ad.get("childcpus")),
+        "gpus": _num(ad.get("totalslotgpus")),
+        "busy_gpus": _sum(ad.get("childgpus")),
+        "memory_mb": _num(ad.get("totalslotmemory")),
+        "busy_memory_mb": _sum(ad.get("childmemory")),
+        # Disk is KiB: the slot's total, and what no step has claimed.
+        "disk_mb": _num(ad.get("totalslotdisk")) // 1024,
+        "free_disk_mb": _num(ad.get("disk")) // 1024,
+        "apptainer": bool(ad.get("hassingularity")),
+        "steps": _num(ad.get("numdynamicslots")),
+        "started_at": int(start) if isinstance(start, (int, float)) else None,
+        "retires_at": int(stop) if isinstance(stop, (int, float)) else None,
+        "untracked": untracked,
     }
 
 
@@ -599,7 +647,10 @@ async def _query(name: str, collector: str) -> dict[str, Any]:
             "-constraint", f"AnnexName == {quoted}",
             "-attributes",
             "Name,PartitionableSlot,TotalSlotCpus,ChildCpus,TotalSlotGPUs,ChildGPUs,"
-            "DaemonStartTime,DaemonStopTime,hpc_annex_request_id",
+            "DaemonStartTime,DaemonStopTime,hpc_annex_request_id,"
+            # Per-node details for the node list (#713).
+            "Machine,OpSysAndVer,Arch,TotalSlotMemory,ChildMemory,TotalSlotDisk,Disk,"
+            "HasSingularity,NumDynamicSlots,MyAddress",
         ]),
         _run_json([
             "condor_q", "-json",

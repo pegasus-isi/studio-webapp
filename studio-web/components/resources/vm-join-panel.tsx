@@ -26,6 +26,7 @@ import * as api from "@/lib/api/client";
 import type { AnnexStatus } from "@/lib/api/client";
 import { Cmd, Step, type StepState } from "@/components/resources/annex-panel";
 import { CARD, HINT } from "@/components/resources/status-card";
+import { AnnexNodes } from "@/components/resources/annex-nodes";
 import { cn, formatDuration } from "@/lib/utils";
 
 export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
@@ -69,6 +70,7 @@ export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
             <span className="font-medium text-fg">Your cluster</span>.
           </p>
         )}
+        {annex.available && <AnnexNodes nodes={annex.node_list} />}
       </div>
 
       <div className={cn(CARD, "px-4 py-4")}>

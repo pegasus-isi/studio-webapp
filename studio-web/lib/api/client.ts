@@ -1077,7 +1077,35 @@ export interface AnnexStatus {
   requires_jobs?: boolean;
   oldest_started_at?: number | null;
   oldest_retires_at?: number | null;
+  /** One entry per node, from its partitionable slot (#713). */
+  node_list?: AnnexNode[];
   checked_at?: number;
+}
+
+/** One node of the user's annex: a cluster node or a joined VM. */
+export interface AnnexNode {
+  /** The machine name the node advertises (a VM's hostname). */
+  name: string;
+  os: string | null;
+  arch: string | null;
+  /** The IPv4 it connects from (the public one for a VM behind NAT). */
+  address: string | null;
+  cpus: number;
+  busy_cpus: number;
+  gpus: number;
+  busy_gpus: number;
+  memory_mb: number;
+  busy_memory_mb: number;
+  disk_mb: number;
+  /** Disk no running step has claimed. */
+  free_disk_mb: number;
+  apptainer: boolean;
+  /** Steps running on it now. */
+  steps: number;
+  started_at: number | null;
+  retires_at: number | null;
+  /** From a setup file whose request was closed (#584). */
+  untracked: boolean;
 }
 
 export interface ProvisioningStatus {
