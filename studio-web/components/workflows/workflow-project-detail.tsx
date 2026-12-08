@@ -1,5 +1,6 @@
 "use client";
 
+import { statusLabel } from "@/lib/vocabulary";
 import { useEffect, useMemo, useState } from "react";
 import {
   useWorkflowProjects,
@@ -541,7 +542,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
                 statusColor(project.status)
               )}
             >
-              {project.status}
+              {statusLabel(project.status)}
             </span>
           </span>
         </div>
@@ -691,7 +692,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
                           statusColor(run.status)
                         )}
                       >
-                        {run.status}
+                        {statusLabel(run.status)}
                       </span>
                       <button
                         type="button"
@@ -876,7 +877,7 @@ function GraphPane({
           {ordered.map((r, i) => (
             <option key={r.run_id} value={r.run_id}>
               {r.run_name || r.run_id.slice(0, 12)}
-              {i === 0 ? " (latest)" : ""} — {r.status}
+              {i === 0 ? " (latest)" : ""} — {statusLabel(r.status)}
             </option>
           ))}
           <option value="">Before it runs</option>

@@ -10,6 +10,7 @@
  * trade than the half-second it takes to load on open.
  */
 
+import { analysisDetail } from "@/lib/analysis-detail";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import * as api from "@/lib/api/client";
@@ -73,10 +74,7 @@ export function CommandPalette({
       ...(projects.data?.projects ?? []).map((p) => ({
         key: `p:${p.project_id}`,
         title: p.name,
-        detail:
-          p.runs.length > 0
-            ? `${p.runs.length} run${p.runs.length !== 1 ? "s" : ""} · ${p.status}`
-            : p.status,
+        detail: analysisDetail(p.runs.length, p.status),
         group: "Analyses" as const,
         href: `/workflows?project=${encodeURIComponent(p.project_id)}`,
       })),

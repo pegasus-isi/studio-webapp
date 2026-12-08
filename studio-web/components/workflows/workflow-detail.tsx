@@ -1,5 +1,6 @@
 "use client";
 
+import { statusLabel } from "@/lib/vocabulary";
 import {
   useWorkflowJobs,
   useAnalyzeWorkflow,
@@ -215,7 +216,7 @@ export function WorkflowDetail({ runId }: Props) {
                   statusColor(run.status)
                 )}
               >
-                {run.status}
+                {statusLabel(run.status)}
               </span>
             )}
           </div>
