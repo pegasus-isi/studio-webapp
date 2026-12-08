@@ -28,7 +28,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hmac
-import inspect
 import ipaddress
 import json
 import os
@@ -485,43 +484,6 @@ async def get_diff(
     return {"diff": text, "truncated": truncated}
 
 
-@router.get("/{project_id}/provenance")
-async def get_provenance(
-    project_id: str,
-    rev: str = Query(...),
-    path: str = Query(...),
-    text: bool = Query(False),
-) -> dict[str, Any]:
-    """Who wrote each line of `path` as of `rev` (git blame + Studio trailers).
-
-    Same validation as the other reads (hex rev resolved in this repo, path
-    through `_resolve_path`); provenance.py repeats its own textual checks
-    because the CLI calls it without this router in front.
-    """
-    _require_enabled()
-    _require_repo(project_id)
-    rel, _ = _resolve_path(project_id, path)
-    sha = await _resolve(project_id, rev)
-
-    from services.research import provenance
-
-    async def blame() -> list[Any]:
-        try:
-            return await provenance.line_provenance(project_id, sha, rel, with_text=text)
-        except provenance.ProvenanceError:
-            raise HTTPException(status_code=400, detail="Invalid request")
-        except provenance.ProvenanceNotFound:
-            raise HTTPException(status_code=404, detail="File not present at that revision")
-
-    lines = await _store_call("blame", project_id, blame())
-    return {
-        "rev": sha,
-        "path": rel,
-        "lines": [ln.as_dict() for ln in lines],
-        "summary": provenance.summarize(lines),
-    }
-
-
 # --- writes ------------------------------------------------------------------
 
 
@@ -582,66 +544,18 @@ async def _blob_mode(project_id: str, sha: str, rel: str) -> str | None:
     return None
 
 
-def _window_accepts(window: Any, name: str) -> bool:
-    """True if ``window`` declares keyword ``name`` explicitly.
-
-    A ``**kw`` catch-all does not count: the v1 tests' fake ledger takes
-    anything and asserts the exact keywords it was given.
-    """
-    try:
-        params = inspect.signature(window).parameters
-    except (TypeError, ValueError):
-        return False
-    return name in params
-
-
 def _restore_window(
     target: str, sha: str, *, actor: str = "user", session_id: str | None = None
 ) -> Any:
     """The explicit claim around a restore's write.
 
     The actor is the user for the History screen's Restore button and the
-    assistant when a chat tool restores on the user's say-so. The v2 ledger
-    takes ``operation``/``detail`` (so the File.Edit event is marked X-Restore
-    with its source commit); v1's does not, and an older or fake ledger must
-    still get a window — hence the signature check and the TypeError fallback.
+    assistant when a chat tool restores on the user's say-so.
     """
-    window = ledger_mod.ledger.window
     base: dict[str, Any] = {"actor": actor, "actor_source": "explicit"}
     if session_id:
         base["session_id"] = session_id
-    if _window_accepts(window, "operation") and _window_accepts(window, "detail"):
-        try:
-            return window([target], **base, operation="restore", detail=sha)
-        except TypeError:
-            pass
-    return window([target], **base)
-
-
-def _emit_restore(
-    project_id: str, rel: str, sha: str, size: int, *,
-    actor: str = "user", removed: bool = False,
-) -> None:
-    """Record X-History.Restore in the research log. Never raises, never blocks:
-    research may be off or its modules absent, and the restore already happened."""
-    try:
-        from services.research import events as research_events
-
-        payload: dict[str, Any] = {"source_commit": sha, "bytes": size}
-        if removed:
-            payload["removed"] = True
-        research_events.emit(
-            "X-History.Restore",
-            source="files",
-            initiator="ToolReaction" if actor.startswith("ai:") else "UserDirectAction",
-            actor=actor,
-            actor_source="explicit",
-            project_id=project_id,
-            path=rel,
-            payload=payload,
-        )
-    except Exception as exc:  # noqa: BLE001 — research logging is best-effort
-        log.debug("history_restore_emit_skipped", error=type(exc).__name__)
+    return ledger_mod.ledger.window([target], **base)
 
 
 def _restore_target(project_id: str, rel: str) -> tuple[str, str]:
@@ -711,7 +625,6 @@ async def restore_path(
         "history_restored", project_id=project_id, path=rel, rev=sha,
         bytes=len(content), actor=actor,
     )
-    _emit_restore(project_id, rel, sha, len(content), actor=actor)
     return len(content)
 
 
@@ -755,7 +668,6 @@ async def remove_path(
             )
             raise HTTPException(status_code=500, detail="Could not remove the file")
     log.info("history_removed", project_id=project_id, path=rel, rev=sha, actor=actor)
-    _emit_restore(project_id, rel, sha, 0, actor=actor, removed=True)
 
 
 # A whole-version restore that would touch more files than this is refused:
