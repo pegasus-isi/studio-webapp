@@ -362,7 +362,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
                       },
                     ]
                   : []),
-                { label: "Your steps running / queued", value: `${annex.jobs?.running ?? 0} / ${annex.jobs?.total ?? 0}` },
+                { label: "Steps running / queued", value: `${annex.jobs?.running ?? 0} / ${annex.jobs?.total ?? 0}` },
                 // Requests matter only while one is waiting, held or closed
                 // under running nodes; "0 / 1 / 0" otherwise read as jargon.
                 ...((annex.requests?.pending ?? 0) + (annex.requests?.held ?? 0) + (annex.requests?.untracked ?? 0) > 0
