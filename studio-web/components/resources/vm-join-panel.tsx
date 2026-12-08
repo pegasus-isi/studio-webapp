@@ -27,7 +27,7 @@ import type { AnnexStatus } from "@/lib/api/client";
 import { Cmd, Step, type StepState } from "@/components/resources/annex-panel";
 import { CARD, HINT } from "@/components/resources/status-card";
 import { AnnexNodes } from "@/components/resources/annex-nodes";
-import { cn, formatDuration } from "@/lib/utils";
+import { cn, formatAge } from "@/lib/utils";
 
 export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
   const qc = useQueryClient();
@@ -128,7 +128,7 @@ export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
               )}
               {bundle && (
                 <span className="text-xs text-fgsubtle">
-                  from the setup file made {formatDuration(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
+                  from the setup file made {formatAge(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
                 </span>
               )}
             </div>

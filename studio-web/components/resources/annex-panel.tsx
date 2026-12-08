@@ -53,7 +53,7 @@ import {
 } from "@/lib/annex-presets";
 import { CARD, FIELD, HINT, LABEL, StatusCard, type Tone } from "@/components/resources/status-card";
 import { AnnexNodes, gb } from "@/components/resources/annex-nodes";
-import { cn, formatDuration } from "@/lib/utils";
+import { cn, formatAge, formatDuration } from "@/lib/utils";
 import { HelpPopover } from "@/components/ui/help-popover";
 
 export type StepState = "done" | "current" | "todo";
@@ -343,32 +343,38 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
         stats={
           annex.available && (live || (annex.requests?.retired ?? 0) > 0)
             ? [
-                { label: "Nodes", value: annex.nodes ?? 0 },
-                { label: "CPUs busy / total", value: `${annex.busy_cpus ?? 0} / ${annex.total_cpus ?? 0}` },
+                // All "in use / total", one sense for every figure (#719 had
+                // CPUs busy, memory in use and disk free side by side). The
+                // node count is in the headline, so it is not repeated here.
+                { label: "Processors in use", value: `${annex.busy_cpus ?? 0} / ${annex.total_cpus ?? 0}` },
                 ...((annex.total_gpus ?? 0) > 0
-                  ? [{ label: "GPUs busy / total", value: `${annex.busy_gpus ?? 0} / ${annex.total_gpus}` }]
+                  ? [{ label: "GPUs in use", value: `${annex.busy_gpus ?? 0} / ${annex.total_gpus}` }]
                   : []),
-                // Memory and disk, summed over the node list (#713): processors
-                // alone said nothing about whether a step fits.
                 ...(nodeList.length > 0
                   ? [
                       {
-                        label: "Memory in use / total",
+                        label: "Memory in use",
                         value: `${gb(sum(nodeList, (n) => n.busy_memory_mb))} / ${gb(sum(nodeList, (n) => n.memory_mb))}`,
                       },
                       {
-                        label: "Disk free / total",
-                        value: `${gb(sum(nodeList, (n) => n.free_disk_mb))} / ${gb(sum(nodeList, (n) => n.disk_mb))}`,
+                        label: "Disk in use",
+                        value: `${gb(sum(nodeList, (n) => Math.max(0, n.disk_mb - n.free_disk_mb)))} / ${gb(sum(nodeList, (n) => n.disk_mb))}`,
                       },
                     ]
                   : []),
-                {
-                  label: (annex.requests?.untracked ?? 0) > 0 ? "Requests waiting / up / done (+ closed)" : "Requests waiting / up / done",
-                  value:
-                    `${annex.requests?.pending ?? 0} / ${annex.requests?.active ?? 0} / ${annex.requests?.retired ?? 0}` +
-                    ((annex.requests?.untracked ?? 0) > 0 ? ` + ${annex.requests?.untracked}` : ""),
-                },
                 { label: "Your steps running / queued", value: `${annex.jobs?.running ?? 0} / ${annex.jobs?.total ?? 0}` },
+                // Requests matter only while one is waiting, held or closed
+                // under running nodes; "0 / 1 / 0" otherwise read as jargon.
+                ...((annex.requests?.pending ?? 0) + (annex.requests?.held ?? 0) + (annex.requests?.untracked ?? 0) > 0
+                  ? [
+                      {
+                        label: (annex.requests?.untracked ?? 0) > 0 ? "Requests waiting / up / done (+ closed)" : "Requests waiting / up / done",
+                        value:
+                          `${annex.requests?.pending ?? 0} / ${annex.requests?.active ?? 0} / ${annex.requests?.retired ?? 0}` +
+                          ((annex.requests?.untracked ?? 0) > 0 ? ` + ${annex.requests?.untracked}` : ""),
+                      },
+                    ]
+                  : []),
               ]
             : undefined
         }
@@ -508,7 +514,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
                   )}
                   {bundle && (
                     <span className="text-xs text-fgsubtle">
-                      made {formatDuration(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
+                      made {formatAge(Math.max(0, Date.now() / 1000 - bundle.created_at))} ago
                     </span>
                   )}
                 </div>
