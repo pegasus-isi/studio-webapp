@@ -75,7 +75,12 @@ always use `htcondor annex create $USER`; any other name is never matched.
 ## Connecting your nodes (Resources → Bring Your Own Compute)
 
 The section shows your nodes' status (nodes, CPUs and GPUs busy and total,
-requests waiting, up and done, your steps running and queued) and a
+memory in use and disk free, requests waiting, up and done, your steps
+running and queued), then one line per node: its name, whether it is idle or
+running steps, and how long it has been up. Expanding a node shows its size,
+notes on why it may take no steps (under 5 GB of disk, no Apptainer, a closed
+setup file) and its exact host name and address; a node with a warning says
+so while collapsed (#713, #717). Below that is a
 five-step checklist that ticks itself off as Studio sees each step happen.
 
 1. **Run a workflow** set to **Bring Your Own Compute**. HTCondor brings your

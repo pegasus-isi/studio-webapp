@@ -52,7 +52,7 @@ import {
   type NodeType,
 } from "@/lib/annex-presets";
 import { CARD, FIELD, HINT, LABEL, StatusCard, type Tone } from "@/components/resources/status-card";
-import { AnnexNodes } from "@/components/resources/annex-nodes";
+import { AnnexNodes, gb } from "@/components/resources/annex-nodes";
 import { cn, formatDuration } from "@/lib/utils";
 import { HelpPopover } from "@/components/ui/help-popover";
 
@@ -125,6 +125,8 @@ export function Cmd({ children }: { children: string }) {
   );
 }
 
+
+const sum = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((t, x) => t + f(x), 0);
 
 const FORM_KEY = "studio.annex.cluster";
 
@@ -279,6 +281,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
   const waiting = annex.jobs?.idle ?? 0;
   // Leftover requests no node is left to end: granted-and-retired, or held.
   const leftovers = (annex.requests?.retired ?? 0) + (annex.requests?.held ?? 0);
+  const nodeList = annex.node_list ?? [];
 
   // Studio sees the queue, the request and the nodes; it cannot see the
   // upload or the sbatch. "Create" itself makes a pending request, so the
@@ -344,6 +347,20 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
                 { label: "CPUs busy / total", value: `${annex.busy_cpus ?? 0} / ${annex.total_cpus ?? 0}` },
                 ...((annex.total_gpus ?? 0) > 0
                   ? [{ label: "GPUs busy / total", value: `${annex.busy_gpus ?? 0} / ${annex.total_gpus}` }]
+                  : []),
+                // Memory and disk, summed over the node list (#713): processors
+                // alone said nothing about whether a step fits.
+                ...(nodeList.length > 0
+                  ? [
+                      {
+                        label: "Memory in use / total",
+                        value: `${gb(sum(nodeList, (n) => n.busy_memory_mb))} / ${gb(sum(nodeList, (n) => n.memory_mb))}`,
+                      },
+                      {
+                        label: "Disk free / total",
+                        value: `${gb(sum(nodeList, (n) => n.free_disk_mb))} / ${gb(sum(nodeList, (n) => n.disk_mb))}`,
+                      },
+                    ]
                   : []),
                 {
                   label: (annex.requests?.untracked ?? 0) > 0 ? "Requests waiting / up / done (+ closed)" : "Requests waiting / up / done",
