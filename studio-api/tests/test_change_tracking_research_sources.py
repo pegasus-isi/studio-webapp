@@ -50,14 +50,11 @@ def rapp(tracking, monkeypatch):
     reset_research()
 
 
-def _grant(c) -> None:
+def _active(c) -> None:
+    """The app's lifespan starts the writer; research is then active."""
     from services.research import events
 
-    from tests.research_support import SAME_ORIGIN
-
-    assert c.post("/api/research/consent", json={"action": "grant"},
-                  headers=SAME_ORIGIN).status_code == 200
-    wait_for(events.active, timeout=5)
+    assert wait_for(events.active, timeout=5)
 
 
 def _one(evs, etype, **match):
@@ -88,7 +85,7 @@ def test_chat_turn_events_and_parent_chain(rapp, monkeypatch):
         {"content": f"Done. Mail {EMAIL} if needed."},
     ]))
     with rapp.client(STUDIO_CHANGE_TRACKING="0") as c:
-        _grant(c)
+        _active(c)
         no_command_approval(c)
         chat_turn(c, f"use key {AWS_KEY} and {SK_ANT} please",
                   request_id="req-src-1", conversation_id="conv-src-1")
@@ -154,7 +151,7 @@ def test_chat_denied_command(rapp, monkeypatch):
         {"content": "Okay, not running it."},
     ]))
     with rapp.client(STUDIO_CHANGE_TRACKING="0") as c:
-        _grant(c)
+        _active(c)
         chat_turn(c, "clean up", request_id="req-deny", conversation_id="conv-deny")
         evs = wait_rows(lambda rs: rs if of_type(rs, "X-Chat.AssistantReply") else None)
 
@@ -172,7 +169,7 @@ def test_chat_feedback_event(rapp, monkeypatch):
 
     monkeypatch.setattr(chat, "_openai_dispatch", scripted_dispatch([{"content": "hello"}]))
     with rapp.client(STUDIO_CHANGE_TRACKING="0") as c:
-        _grant(c)
+        _active(c)
         chat_turn(c, "hi", request_id="req-fb", conversation_id="conv-fb")
         msgs = c.get("/api/chat/history", params={"conversation_id": "conv-fb"}).json()["messages"]
         mid = next(m["id"] for m in msgs if m["role"] == "assistant")
@@ -192,7 +189,7 @@ def test_conversation_id_reaches_the_file_events(rapp, monkeypatch):
         {"content": "written"},
     ]))
     with rapp.client() as c:  # tracking on
-        _grant(c)
+        _active(c)
         api_write(c, "lab1", "seed.txt", "seed\n")
         settle(c, "lab1", lambda: rows_for(c, "lab1", "seed.txt"), flush_after=10.0)
         chat_turn(c, "write b", request_id="req-conv", conversation_id="conv-xyz")
@@ -304,7 +301,7 @@ def test_generate_endpoint_and_cancel(rapp, monkeypatch, tmp_path):
     monkeypatch.setattr(ws, "cancel_workflow", _fake_cancel)
 
     with rapp.client(STUDIO_CHANGE_TRACKING="0") as c:
-        _grant(c)
+        _active(c)
         c.post("/api/workflows/projects/quickstart/generate", json={"args": []})
         import main
 
@@ -376,7 +373,7 @@ def test_bot_events(rapp, monkeypatch):
     monkeypatch.setenv("PEGASUS_BOT_SERVER_URL", "http://server.ai-bot:8000")
     _mock_bot(monkeypatch, _bot_handler)
     with rapp.client(STUDIO_CHANGE_TRACKING="0") as c:
-        _grant(c)
+        _active(c)
         r = c.post("/api/pegasus-bot/search", json={
             "request_id": "bot-req-1", "user": RAW_USER, "cell_id": "cell-3",
             "cell_type": "code", "source": f"key = '{SK_ANT}'\nprint(key)",

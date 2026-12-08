@@ -229,8 +229,8 @@ c.FileContentsManager.post_save_hook = _studio_post_save
 # subclass that observes execute_request / execute_reply on the shell channel
 # and posts one Run.Program record per cell run to studio-api's loopback-only
 # /api/research/ingest (studio_jupyter_research.py, copied next to this file).
-# Consent is checked by studio-api, which drops records without it. Any
-# failure here leaves Jupyter's default class in place.
+# studio-api re-checks research mode and the source and drops records when
+# either is off. Any failure here leaves Jupyter's default class in place.
 _STUDIO_RESEARCH_DEFAULT_SOURCES = ("files", "chat", "workflows", "notebook", "bot")
 
 

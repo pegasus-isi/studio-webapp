@@ -42,12 +42,13 @@ def _env_float(name: str, default: float) -> float:
 
 
 def research_timing() -> bool:
-    """Research mode AND consent (services.research.events.active()).
+    """Research mode on and the event writer running
+    (services.research.events.active()).
 
     Switches the tracker to per-save code states: a short quiet window, a
     content snapshot at seal, no folding of queued batches, attribution
-    after a grace period, and the extra research ignore globs. A
-    participant who has not consented gets v1's behaviour exactly. Any
+    after a grace period, and the extra research ignore globs. With
+    research mode off the tracker keeps v1's behaviour exactly. Any
     error → False (v1).
     """
     try:

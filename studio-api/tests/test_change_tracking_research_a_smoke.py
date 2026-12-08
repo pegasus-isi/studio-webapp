@@ -53,13 +53,12 @@ def home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def research(home, monkeypatch):
-    """Research mode on, consent granted, writer running."""
+    """Research mode on, writer running."""
     monkeypatch.setenv("STUDIO_RESEARCH_MODE", "1")
     monkeypatch.setenv("STUDY_SALT", "fixed-salt")
-    from services.research import consent, events
+    from services.research import events
 
     events.start()
-    consent.grant()
     assert events.active()
     return home
 

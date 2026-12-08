@@ -1,7 +1,7 @@
 """End-to-end replay of a research session (plan §3.1 item 10).
 
 One synthetic session through the real app (watcher, commit worker,
-routers) with research mode on and consent granted through the API:
+routers) with research mode on:
 
 1. the files API creates, then edits ``lab1/main.py``;
 2. a builtin-chat turn (scripted provider) writes ``util.py`` (with an
@@ -161,10 +161,7 @@ def _run_session(rapp, monkeypatch) -> Path:
 
     home = rapp.home
     with rapp.client() as c:
-        r = c.post("/api/research/consent", json={"action": "grant"},
-                   headers={"Sec-Fetch-Site": "same-origin"})
-        assert r.status_code == 200, r.text
-        wait_for(events.active, timeout=5)
+        assert wait_for(events.active, timeout=5)
         no_command_approval(c)
 
         # 1. user create + edit through the files API
@@ -246,7 +243,7 @@ def test_research_session_replay(rapp, monkeypatch):
     stamps = [_ts(r["ServerTimestamp"]) for r in t]
     assert stamps == sorted(stamps)
     assert [int(r["Order"]) for r in t] == sorted(int(r["Order"]) for r in t)
-    assert t[0]["EventType"] in ("Session.Start", "X-Research.ConsentGranted")
+    assert t[0]["EventType"] == "Session.Start"
 
     um = find("X-Chat.UserMessage")
     assert len(um) == 1

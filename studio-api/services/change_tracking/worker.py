@@ -26,8 +26,9 @@ history never credits the AI with the user's edit or vice versa.
 Every failure is logged and swallowed: change tracking is a recorder, and a
 broken recorder must never break a save.
 
-Research timing (``config.research_timing()``: research mode AND consent;
-otherwise everything below is v1, byte for byte):
+Research timing (``config.research_timing()``: research mode on and the
+research event writer running; otherwise everything below is v1, byte for
+byte):
 
 * quiet window 0.25 s, and a new event for a path whose previous event is
   older than that seals the batch first — two saves are two code states even

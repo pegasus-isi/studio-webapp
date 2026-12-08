@@ -1,6 +1,5 @@
 """Researcher CLI: ``python -m services.research <command>`` (run from studio-api/).
 
-    consent grant [--protocol-version V] | withdraw | status
     delete --participant (self|p_…) --reason R [--include-exports] [--yes]
     export --out DIR [--study ID] [--participant p_… ...] [--since ISO] [--until ISO]
            [--bot-jsonl [chat=|cellbutton=|feedback=]FILE ...] [--bot-tz UTC|±HHMM|Area/City]
@@ -44,33 +43,8 @@ def _iso_to_ms(value: str | None) -> int | None:
     return int(dt.timestamp() * 1000)
 
 
-def _record_dict(rec: Any) -> dict[str, Any] | None:
-    if rec is None:
-        return None
-    if hasattr(rec, "__dataclass_fields__"):
-        from dataclasses import asdict
-
-        return asdict(rec)
-    return dict(rec) if isinstance(rec, dict) else {"value": str(rec)}
-
-
 def _print(obj: Any) -> None:
     print(json.dumps(obj, indent=2, sort_keys=True, default=str))
-
-
-# --- consent ----------------------------------------------------------------------
-
-
-def cmd_consent(args: argparse.Namespace) -> int:
-    consent = _mod("consent")
-    if args.action == "grant":
-        rec = consent.grant(protocol_version=args.protocol_version)
-    elif args.action == "withdraw":
-        rec = consent.withdraw()
-    else:
-        rec = consent.read()
-    _print({"consent": _record_dict(rec)})
-    return EXIT_OK
 
 
 # --- delete -----------------------------------------------------------------------
@@ -208,11 +182,6 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="python -m services.research",
                                  description="Studio research-mode tools.")
     sub = ap.add_subparsers(dest="command", required=True)
-
-    c = sub.add_parser("consent", help="grant, withdraw or show research consent")
-    c.add_argument("action", choices=("grant", "withdraw", "status"))
-    c.add_argument("--protocol-version", default=None)
-    c.set_defaults(func=cmd_consent)
 
     d = sub.add_parser("delete", help="delete a participant's research events")
     d.add_argument("--participant", required=True, help="'self' or a p_… id")

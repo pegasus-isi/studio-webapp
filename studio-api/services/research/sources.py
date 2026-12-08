@@ -13,8 +13,8 @@ long-lived background tasks:
   (a ``put_nowait``). Regex redaction runs on the writer thread (lead's R4),
   so the strings handed over here are only capped, never scanned.
 * **Cost nothing when off.** Every builder starts with
-  ``events.source_active(src)``; with research mode off, no consent or the
-  source disabled, it returns before building anything.
+  ``events.source_active(src)``; with research mode off or the source
+  disabled, it returns before building anything.
 
 ``services.research.events`` / ``config`` / ``redact`` are imported lazily and
 guarded: if they are missing or fail to import, every hook is inactive.

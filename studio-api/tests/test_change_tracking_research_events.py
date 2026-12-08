@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("services.research.events")
 
-from services.research import config, consent, events, identity  # noqa: E402
+from services.research import config, events, identity  # noqa: E402
 
 from tests.research_support import (  # noqa: E402
     AWS_KEY,
@@ -259,7 +259,6 @@ def test_sources_gate_emission(research_home, monkeypatch):
     reset_research()
     events.start()
     try:
-        consent.grant()
         wait_for(events.active, timeout=5)
         assert events.source_active("files") and events.source_active("bot")
         assert not events.source_active("chat")
@@ -273,13 +272,32 @@ def test_sources_gate_emission(research_home, monkeypatch):
         events.stop()
 
 
-def test_no_consent_no_rows(research_home):
+def test_active_transitions(research_home):
+    """Research mode alone turns the log on: active once the writer runs,
+    inactive again once it stops."""
+    assert events.active() is False  # writer not started
+    assert events.emit("X-Test.NotStarted", source="system") is None
     events.start()
     try:
-        assert events.emit("X-Test.NoConsent", source="system") is None
+        assert wait_for(events.active, timeout=5, msg="active after start")
+        assert events.emit("X-Test.Started", source="system") is not None
+        assert events.wait_written(5)
+        assert of_type(rows(), "X-Test.Started")
+        assert of_type(rows(), "X-Test.NotStarted") == []
+    finally:
+        events.stop()
+    assert events.active() is False
+
+
+def test_research_mode_turned_off_no_rows(research_home, monkeypatch):
+    events.start()
+    try:
+        wait_for(events.active, timeout=5)
+        monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
+        assert events.active() is False
+        assert events.emit("X-Test.ModeOff", source="system") is None
         events.wait_written(2)
-        if os.path.exists(config.events_db_path()):
-            assert of_type(rows(), "X-Test.NoConsent") == []
+        assert of_type(rows(), "X-Test.ModeOff") == []
     finally:
         events.stop()
 
@@ -304,7 +322,6 @@ def test_queue_full_drops_counts_and_marks(research_home, monkeypatch):
     reset_research()
     events.start()
     try:
-        consent.grant()
         wait_for(events.active, timeout=5)
         t0 = time.monotonic()
         accepted = sum(1 for i in range(20000)
@@ -343,13 +360,13 @@ def test_session_start_and_end(research_on):
     assert len(ends) == 1 and ends[0]["session_id"] == identity.session_id()
 
 
-def test_grant_after_start_starts_the_session(research_home):
+def test_start_starts_the_session(research_home):
     events.start()
     try:
-        consent.grant()
         types = [e["event_type"] for e in wait_rows(
             lambda rs: rs if of_type(rs, "Session.Start") else None)]
-        assert "X-Research.ConsentGranted" in types and "Session.Start" in types
+        assert "Session.Start" in types
+        assert not any(t.startswith("X-Research.Consent") for t in types)
     finally:
         events.stop()
 

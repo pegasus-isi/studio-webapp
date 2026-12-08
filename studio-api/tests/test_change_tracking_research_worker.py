@@ -3,7 +3,7 @@ at seal, attribution grace, no folding, per-path observed timestamps, secret
 screening, and the File.* / Baseline events the worker emits.
 
 Each test runs a private ChangeTracker (like test_change_tracking_worker's
-``run_tracker``) with the research writer started and consent granted, so
+``run_tracker``) with research mode on and the research writer started, so
 ``research_timing()`` is on. Hints are injected with ``_on_hints`` right
 after each write as well as arriving from the real watcher: a late or
 duplicate watcher event only adds a hint for a path that is already
@@ -21,7 +21,7 @@ import pytest
 
 pytest.importorskip("services.research.events")
 
-from services.research import consent, events  # noqa: E402
+from services.research import events  # noqa: E402
 
 from tests.research_support import (  # noqa: E402
     PEM,
@@ -56,14 +56,13 @@ def rws(research_home, monkeypatch):
 
 
 def run_research(ws: Path, body: Callable[[Any, Any], Awaitable[Any]], *,
-                 granted: bool = True) -> Any:
+                 research: bool = True) -> Any:
     from db import Database
     from services.change_tracking.worker import ChangeTracker
 
     async def go():
-        events.start()
-        if granted:
-            consent.grant()
+        events.start()  # a no-op with STUDIO_RESEARCH_MODE=0
+        if research:
             await until(events.active, msg="research active")
         db = Database(db_path=str(ws.parent / "studio.db"))
         await db.connect()
@@ -156,12 +155,11 @@ def test_quiet_defaults_follow_research_timing(research_home, monkeypatch):
     from services.change_tracking import config
 
     monkeypatch.delenv("STUDIO_CHANGE_TRACKING_QUIET_S", raising=False)
+    # Mode on but the writer not running yet: v1 timing (R2).
+    assert config.research_timing() is False
+    assert config.quiet_s() == 1.5
     events.start()
     try:
-        # Mode on but no consent: v1 timing (R2).
-        assert config.research_timing() is False
-        assert config.quiet_s() == 1.5
-        consent.grant()
         wait_for(events.active, timeout=5)
         assert config.research_timing() is True
         assert config.quiet_s() == 0.25
@@ -170,7 +168,7 @@ def test_quiet_defaults_follow_research_timing(research_home, monkeypatch):
         # An explicit tracker quiet still wins.
         monkeypatch.setenv("STUDIO_CHANGE_TRACKING_QUIET_S", "60")
         assert config.quiet_s() == 60.0
-        consent.withdraw()
+        monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
         assert config.research_timing() is False
     finally:
         events.stop()
@@ -434,9 +432,10 @@ def test_secret_content_and_research_globs_are_not_staged(rws):
     assert PEM_BODY_LINE not in _json.dumps(evs)
 
 
-def test_research_screening_is_off_without_research_timing(rws):
-    """Mode on but no consent = v1: the research globs and content check do
-    not apply (research-off history must stay byte-identical to v1)."""
+def test_research_screening_is_off_without_research_timing(rws, monkeypatch):
+    """Research mode off = v1: the research globs and content check do not
+    apply (research-off history must stay byte-identical to v1)."""
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
     seed(rws)
 
     async def body(tracker, db):
@@ -447,7 +446,7 @@ def test_research_screening_is_off_without_research_timing(rws):
         await tracker.flush("p")
         return await tree("p"), await message("p")
 
-    paths, msg = run_research(rws, body, granted=False)
+    paths, msg = run_research(rws, body, research=False)
     assert {"client_secret_web.json", "creds.py"} <= paths
     assert "Studio-Observed-Ms" not in msg
 
@@ -517,7 +516,8 @@ def test_capture_budget_falls_back_to_disk_staging(rws, monkeypatch):
     assert len(ev) == 1 and payload(ev[0])["captured"] is False
 
 
-def test_no_research_events_without_consent(rws):
+def test_no_research_events_with_research_mode_off(rws, monkeypatch):
+    monkeypatch.setenv("STUDIO_RESEARCH_MODE", "0")
     seed(rws)
 
     async def body(tracker, db):
@@ -527,11 +527,10 @@ def test_no_research_events_without_consent(rws):
         await tracker.flush("p")
         return await tree("p")
 
-    assert "z.txt" in run_research(rws, body, granted=False)
+    assert "z.txt" in run_research(rws, body, research=False)
     reset_research()
     import os
 
     from services.research import config
 
-    if os.path.exists(config.events_db_path()):
-        assert of_type(rows(), *FILE_EVENT_TYPES, "X-CodeState.Baseline") == []
+    assert not os.path.exists(config.events_db_path())

@@ -176,8 +176,7 @@ X_VALUE_DOCS: dict[str, str] = {
 #: are listed too, so the README always covers every value in the table.
 X_EVENT_DOCS: dict[str, str] = {
     "X-CodeState.Baseline": "First snapshot of a project that already had files when tracking began.",
-    "X-Research.ConsentGranted": "The participant granted consent (protocol version in X-Payload).",
-    "X-Research.Dropped": "Events were lost (queue full, database error, no consent); count in X-Payload.",
+    "X-Research.Dropped": "Events were lost (queue full or database error); count in X-Payload.",
     "X-Research.Redacted": "A file was kept out of the code states because it looked like a secret "
                            "(path only).",
     "X-Project.Rename": "A project folder was renamed (old ProjectID pseudonym in X-Payload).",

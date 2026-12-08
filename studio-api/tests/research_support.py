@@ -42,10 +42,6 @@ PEM_BODY_LINE = "MIIEowIBAAKCAQEAu1SU1LfVLPHCozMxH2Mo4lgOEePzNm0tRgeLezV6ffAt0gu
 
 STUDY_SALT = "test-study-salt-0001"
 
-#: What a browser sends on a request from a Studio page; a consent grant over
-#: HTTP requires it (routers/research.py).
-SAME_ORIGIN = {"Sec-Fetch-Site": "same-origin"}
-
 #: Strings that must never appear in anything research writes for export.
 FORBIDDEN = (RAW_USER, EMAIL, AWS_KEY, SK_ANT, SK_OPENAI, GHP, PEM_BODY_LINE,
              "BEGIN RSA PRIVATE KEY")
@@ -61,10 +57,9 @@ def reset_research() -> None:
     except Exception:
         return
     events._reset_for_tests()
-    # Identity/consent may memoise (participant id, consent record); clear
-    # any functools caches so a test's env is what the next call sees.
-    for modname in ("services.research.identity", "services.research.consent",
-                    "services.research.config"):
+    # Identity may memoise (participant id); clear any functools caches so a
+    # test's env is what the next call sees.
+    for modname in ("services.research.identity", "services.research.config"):
         mod = sys.modules.get(modname)
         if mod is None:
             continue
@@ -106,7 +101,7 @@ def set_research_env(monkeypatch, home: Path, **extra: str) -> None:
 
 @pytest.fixture
 def research_home(tmp_path, monkeypatch):
-    """Research mode on, no consent yet, writer not started; yields $HOME."""
+    """Research mode on, writer not started; yields $HOME."""
     home = Path(os.path.realpath(tmp_path)) / "home"
     (home / "workflows").mkdir(parents=True)
     set_research_env(monkeypatch, home)
@@ -117,11 +112,10 @@ def research_home(tmp_path, monkeypatch):
 
 @pytest.fixture
 def research_on(research_home):
-    """Research mode on, consent granted, writer running; yields $HOME."""
-    from services.research import consent, events
+    """Research mode on, writer running; yields $HOME."""
+    from services.research import events
 
     events.start()
-    consent.grant()
     assert wait_for(events.active, timeout=5), "research events never became active"
     yield research_home
     events.stop()

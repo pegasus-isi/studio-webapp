@@ -1166,8 +1166,8 @@ async def _run_tool_gated(
             request_id=request_id,
             call_id=arguments.get("_call_id", ""),
         )
-    # Research record (no-op unless research mode, consent and the chat
-    # source are all on). Record-only: nothing below depends on it.
+    # Research record (no-op unless research mode and the chat source are
+    # both on). Record-only: nothing below depends on it.
     research_call = _research.chat_tool_call(
         name, arguments, request_id=request_id, gated=gated,
         kind="submit" if is_submit else (

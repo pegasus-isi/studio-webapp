@@ -13,14 +13,13 @@ only deletion path is ``delete_participant`` / ``delete_all`` (the CLI), which
 drops and re-creates the delete trigger inside one transaction and records a
 marker in ``deletions`` (not in ``events``).
 
-Nothing is written unless research mode is on AND consent is granted; the
-writer re-checks consent before every batch, so a withdrawal drops what was
-still queued (counted as ``dropped_consent``).
+Nothing is written unless research mode is on (``STUDIO_RESEARCH_MODE=1``)
+and the event's source is enabled.
 
 This is a different store from change tracking's ``file_changes`` table on
 purpose: that one is a cache of the shadow repos, rebuilt from git and
 rewritten by rename/purge; this one is the research record, with its own
-consent gate, lifecycle and deletion rules.
+switch, lifecycle and deletion rules.
 """
 
 from __future__ import annotations
@@ -39,7 +38,7 @@ from typing import Any, Final, Iterable, Iterator, Mapping
 
 import structlog
 
-from . import config, consent, identity, redact
+from . import config, identity, redact
 
 log = structlog.get_logger()
 
@@ -138,8 +137,7 @@ class _State:
         self.enqueued = 0
         self.processed = 0
         self.session_started = False
-        self.stats = {"queued": 0, "written": 0, "dropped_full": 0,
-                      "dropped_consent": 0, "dropped_error": 0}
+        self.stats = {"queued": 0, "written": 0, "dropped_full": 0, "dropped_error": 0}
         #: Drops not yet reported by an X-Research.Dropped row, by reason.
         self.unreported = {"queue_full": 0, "db_error": 0}
 
@@ -177,9 +175,8 @@ def start() -> None:
             config.ingest_token()
         except Exception:  # noqa: BLE001
             log.warning("research_ingest_token_failed", exc_info=True)
-        log.info("research_events_started", consent=consent.granted())
-        if consent.granted():
-            _session_start()
+        log.info("research_events_started")
+        _session_start()
     except Exception:  # noqa: BLE001 — never fail the app's startup
         log.warning("research_events_start_failed", exc_info=True)
 
@@ -237,22 +234,15 @@ def _session_start() -> None:
             _state.session_started = False
 
 
-def on_consent_granted(rec: Any) -> None:
-    """consent.grant() calls this after recording the grant."""
-    emit("X-Research.ConsentGranted", source="system", initiator="UserDirectAction",
-         payload={"protocol_version": getattr(rec, "protocol_version", None)})
-    _session_start()
-
-
 def _running() -> bool:
     t = _state.thread
     return t is not None and t.is_alive()
 
 
 def active() -> bool:
-    """Writer running, research mode on, consent granted. Cheap, thread-safe."""
+    """Research mode on and the writer running. Cheap, thread-safe."""
     try:
-        return config.research_mode() and _running() and consent.granted()
+        return config.research_mode() and _running()
     except Exception:  # noqa: BLE001
         return False
 
@@ -559,53 +549,50 @@ def _writer_main(q: queue.Queue[Any]) -> None:
                 records.append(it)
         try:
             if records:
-                if not consent.granted():
-                    _count("dropped_consent", len(records))
+                path = config.events_db_path()
+                if conn is None or conn_path != path:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    conn = None
+                    refused = False
+                    try:
+                        conn = _open_db(path)
+                        conn_path = path
+                    except _SchemaNewer:
+                        refused = True
+                        conn_path = path
+                        log.warning("research_schema_newer")
+                if refused or conn is None:
+                    _count("dropped_error", len(records))
                 else:
-                    path = config.events_db_path()
-                    if conn is None or conn_path != path:
-                        if conn is not None:
-                            try:
-                                conn.close()
-                            except Exception:  # noqa: BLE001
-                                pass
-                        conn = None
-                        refused = False
+                    pid, sid, study = (identity.participant_id(), identity.session_id(),
+                                       config.study_id())
+                    rows = [_finalise(r, pid, sid, study) for r in records]
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.executemany(_INSERT, rows)
+                        extra = _dropped_rows(pid, sid, study)
+                        if extra:
+                            conn.executemany(_INSERT, extra)
+                        conn.execute("COMMIT")
+                        _count("written", len(rows) + len(extra))
+                    except sqlite3.Error:
                         try:
-                            conn = _open_db(path)
-                            conn_path = path
-                        except _SchemaNewer:
-                            refused = True
-                            conn_path = path
-                            log.warning("research_schema_newer")
-                    if refused or conn is None:
-                        _count("dropped_error", len(records))
-                    else:
-                        pid, sid, study = (identity.participant_id(), identity.session_id(),
-                                           config.study_id())
-                        rows = [_finalise(r, pid, sid, study) for r in records]
-                        try:
-                            conn.execute("BEGIN IMMEDIATE")
-                            conn.executemany(_INSERT, rows)
-                            extra = _dropped_rows(pid, sid, study)
-                            if extra:
-                                conn.executemany(_INSERT, extra)
-                            conn.execute("COMMIT")
-                            _count("written", len(rows) + len(extra))
+                            conn.execute("ROLLBACK")
                         except sqlite3.Error:
-                            try:
-                                conn.execute("ROLLBACK")
-                            except sqlite3.Error:
-                                pass
-                            _count("dropped_error", len(rows))
-                            with _state.lock:
-                                _state.unreported["db_error"] += len(rows)
-                            log.warning("research_write_failed", rows=len(rows), exc_info=True)
-                            try:
-                                conn.close()
-                            except Exception:  # noqa: BLE001
-                                pass
-                            conn = None
+                            pass
+                        _count("dropped_error", len(rows))
+                        with _state.lock:
+                            _state.unreported["db_error"] += len(rows)
+                        log.warning("research_write_failed", rows=len(rows), exc_info=True)
+                        try:
+                            conn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                        conn = None
         except Exception:  # noqa: BLE001 — the writer must outlive any bad batch
             _count("dropped_error", len(records))
             log.warning("research_writer_failed", exc_info=True)
@@ -756,5 +743,4 @@ def _reset_for_tests() -> None:
         t.join(2.0)
     # In place: other modules may hold a reference to this object.
     _state.__init__()
-    consent._reset_for_tests()
     identity._reset_for_tests()

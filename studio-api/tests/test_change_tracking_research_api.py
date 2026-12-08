@@ -1,4 +1,4 @@
-"""/api/research/* (plan §2.6, §2.7): status, consent, the own-participant
+"""/api/research/* (plan §2.6, §2.7): status, the own-participant
 event listing, the loopback+token ingest endpoint and client-events."""
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ pytest.importorskip("loopback_auth")
 
 from tests.research_support import (  # noqa: E402
     RAW_USER,
-    SAME_ORIGIN,
     SK_ANT,
     events_list,
     of_type,
@@ -41,12 +40,11 @@ def _client(rapp, **env):
     return rapp.client(**{"STUDIO_CHANGE_TRACKING": "0", **env})
 
 
-def _grant(c) -> None:
-    r = c.post("/api/research/consent", json={"action": "grant"}, headers=SAME_ORIGIN)
-    assert r.status_code == 200, r.text
+def _active(c) -> None:
+    """The app's lifespan starts the writer; research is then active."""
     from services.research import events
 
-    wait_for(events.active, timeout=5, msg="active after grant")
+    assert wait_for(events.active, timeout=5, msg="active after startup")
 
 
 def _loopback(monkeypatch) -> None:
@@ -73,7 +71,7 @@ def _hdr(token: str, **extra: str) -> dict[str, str]:
     return {"X-Studio-Research": token, **extra}
 
 
-# --------------------------------------------------------------------------- status / consent
+# --------------------------------------------------------------------------- status
 
 
 def test_status_research_off(rapp, monkeypatch):
@@ -83,81 +81,33 @@ def test_status_research_off(rapp, monkeypatch):
         assert r.status_code == 200
         s = r.json()
         assert s["research_mode"] is False and s["active"] is False
-        assert c.post("/api/research/consent", json={"action": "grant"},
-                      headers=SAME_ORIGIN).status_code == 409
         assert c.get("/api/research/events").status_code == 404
     assert not (rapp.home / ".studio" / "research").exists()
 
 
-def test_status_and_consent_flow(rapp):
+def test_status_research_on(rapp):
     from services.research import identity
 
     with _client(rapp) as c:
+        _active(c)
         s = c.get("/api/research/status").json()
-        assert s["research_mode"] is True
-        assert s["active"] is False and s["consent"] is None
+        assert s["research_mode"] is True and s["active"] is True
+        assert "consent" not in s
         assert s["participant_id"] == identity.participant_id()
         assert RAW_USER not in json.dumps(s)
         assert s["session_id"] == identity.session_id()
         assert s["study_id"] == "default"
         assert set(s["sources"]) >= {"files", "chat", "workflows", "notebook", "bot"}
         assert isinstance(s["queue"], dict)
-
-        r = c.post("/api/research/consent", json={"action": "grant",
-                                                  "protocol_version": "IRB-2026-117"},
-                   headers=SAME_ORIGIN)
-        assert r.status_code == 200, r.text
-        s = c.get("/api/research/status").json()
-        assert s["active"] is True
-        assert s["consent"]["status"] == "granted"
-        assert s["consent"]["protocol_version"] == "IRB-2026-117"
-
-        assert c.post("/api/research/consent", json={"action": "withdraw"}).status_code == 200
-        s = c.get("/api/research/status").json()
-        assert s["active"] is False and s["consent"]["status"] == "withdrawn"
-
-        for bad in ({"action": "maybe"}, {}, {"action": "grant", "protocol_version": "x" * 200}):
-            assert c.post("/api/research/consent", json=bad,
-                          headers=SAME_ORIGIN).status_code == 422, bad
-
-
-def test_consent_grant_needs_a_studio_page_withdraw_does_not(rapp):
-    """No Origin passes CrossOriginWriteMiddleware (curl, an AI run_command):
-    such a caller must not be able to grant. Withdraw stays open to anyone."""
-    from services.research import consent
-
-    with _client(rapp) as c:
-        for headers in ({}, {"Sec-Fetch-Site": "none"}, {"Sec-Fetch-Site": "same-site"},
-                        {"Sec-Fetch-Site": "cross-site"}):
-            r = c.post("/api/research/consent", json={"action": "grant"}, headers=headers)
-            assert r.status_code == 403, (headers, r.status_code)
-        assert consent.read() is None
-        assert c.get("/api/research/status").json()["active"] is False
-
-        r = c.post("/api/research/consent", json={"action": "grant"}, headers=SAME_ORIGIN)
-        assert r.status_code == 200, r.text
-        assert r.json()["consent"]["status"] == "granted"
-
-        # Withdraw: no header needed.
-        r = c.post("/api/research/consent", json={"action": "withdraw"})
-        assert r.status_code == 200, r.text
-        assert r.json()["consent"]["status"] == "withdrawn"
-
-
-def test_consent_is_a_browser_write(rapp):
-    """CrossOriginWriteMiddleware applies: a foreign Origin cannot grant."""
-    with _client(rapp) as c:
-        r = c.post("/api/research/consent", json={"action": "grant"},
-                   headers={"Origin": "https://evil.example.org", **SAME_ORIGIN})
-        assert r.status_code == 403
-        assert c.get("/api/research/status").json()["active"] is False
+        # Research mode alone turns the log on: there is no consent endpoint.
+        assert c.post("/api/research/consent", json={"action": "grant"}).status_code == 404
 
 
 def test_events_listing_is_own_participant_only(rapp):
     from services.research import config, events
 
     with _client(rapp) as c:
-        _grant(c)
+        _active(c)
         events.emit("X-Test.Mine", source="system", project_id="lab1")
         events.wait_written(5)
         con = sqlite3.connect(config.events_db_path())
@@ -178,8 +128,8 @@ def test_events_listing_is_own_participant_only(rapp):
         assert len(of_type(evs, "X-Test.Mine")) == 1
 
         only = events_list(c.get("/api/research/events",
-                                 params={"type": "X-Research.ConsentGranted"}).json())
-        assert only and all(e["event_type"] == "X-Research.ConsentGranted" for e in only)
+                                 params={"type": "Session.Start"}).json())
+        assert only and all(e["event_type"] == "Session.Start" for e in only)
         assert len(events_list(c.get("/api/research/events", params={"limit": 1}).json())) == 1
         assert c.get("/api/research/events", params={"limit": 501}).status_code == 422
         assert c.get("/api/research/events",
@@ -196,7 +146,7 @@ def test_ingest_auth_matrix(rapp, monkeypatch):
     from services.research import config
 
     with _client(rapp) as c:
-        _grant(c)
+        _active(c)
         body = _ingest_body(rapp.home)
         token = config.ingest_token()
         assert token
@@ -232,7 +182,7 @@ def test_ingest_with_internal_secret(rapp, monkeypatch):
         # The proxy stamps X-Studio-Internal on every request once the secret
         # is set; the middleware refuses anything without it.
         c.headers["X-Studio-Internal"] = "s3cret-internal"
-        _grant(c)
+        _active(c)
         _loopback(monkeypatch)
         token = config.ingest_token()
         assert token == hmac.new(b"s3cret-internal", b"studio-research-ingest",
@@ -250,7 +200,7 @@ def test_ingest_validation(rapp, monkeypatch):
     from services.research import config
 
     with _client(rapp) as c:
-        _grant(c)
+        _active(c)
         _loopback(monkeypatch)
         h = _hdr(config.ingest_token())
         home = rapp.home
@@ -275,7 +225,7 @@ def test_ingest_maps_and_redacts(rapp, monkeypatch):
     from services.research import config
 
     with _client(rapp) as c:
-        _grant(c)
+        _active(c)
         _loopback(monkeypatch)
         h = _hdr(config.ingest_token())
         home = rapp.home
@@ -311,20 +261,17 @@ def test_ingest_maps_and_redacts(rapp, monkeypatch):
         assert evs["m-3"]["execution_result"] == "X-Aborted"
 
 
-def test_ingest_drops_silently_when_inactive(rapp, monkeypatch):
-    from services.research import config
+def test_ingest_drops_silently_when_source_disabled(rapp, monkeypatch):
+    from services.research import config, events
 
-    with _client(rapp) as c:
+    with _client(rapp, STUDIO_RESEARCH_SOURCES="files,chat") as c:
         _loopback(monkeypatch)
-        # Research on, no consent: accepted and dropped.
+        _active(c)
+        # Research on, notebook source off: accepted and dropped.
         r = c.post("/api/research/ingest", json=_ingest_body(rapp.home),
                    headers=_hdr(config.ingest_token()))
         assert r.status_code == 204
-        _grant(c)
-        c.post("/api/research/consent", json={"action": "withdraw"})
-        r = c.post("/api/research/ingest", json=_ingest_body(rapp.home),
-                   headers=_hdr(config.ingest_token()))
-        assert r.status_code == 204
+        events.wait_written(5)
         assert not of_type(rows(), "Run.Program")
 
 
@@ -362,7 +309,7 @@ def _post_client(c, ev: dict):
 
 def test_client_events_off_by_default(rapp):
     with _client(rapp) as c:
-        _grant(c)
+        _active(c)
         r = _post_client(c, _client_event())
         assert r.status_code in (204, 404)
         assert not of_type(rows(), "X-Editor.Change")
@@ -370,7 +317,7 @@ def test_client_events_off_by_default(rapp):
 
 def test_client_events_whitelists(rapp):
     with _client(rapp, STUDIO_RESEARCH_EDITOR_EVENTS="1") as c:
-        _grant(c)
+        _active(c)
         r = _post_client(c, _client_event(text="def secret(): pass", user=RAW_USER))
         if r.status_code in (200, 202, 204):
             ev = of_type(rows(), "X-Editor.Change")[0]

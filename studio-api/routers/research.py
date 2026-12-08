@@ -1,8 +1,6 @@
 """Research instrument endpoints (``/api/research``).
 
-* ``GET /status`` — always 200; what is on and whether consent is recorded.
-* ``POST /consent`` — grant / withdraw (409 when research mode is off). A
-  grant must come from a Studio page (``Sec-Fetch-Site: same-origin``).
+* ``GET /status`` — always 200; what is on.
 * ``GET /events`` — this participant's own events (404 when research is off).
 * ``POST /ingest`` — loopback + token only: notebook cell executions from the
   Jupyter server's websocket recorder.
@@ -30,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import loopback_auth
 from services.change_tracking import config as ct_config
-from services.research import config, consent, events, identity, redact
+from services.research import config, events, identity, redact
 
 log = structlog.get_logger()
 
@@ -62,15 +60,7 @@ _EDITOR_KEYS: dict[str, frozenset[str]] = {
 }
 
 
-# --- status / consent / listing ------------------------------------------------------
-
-
-def _consent_view() -> dict[str, Any] | None:
-    rec = consent.read()
-    if rec is None:
-        return None
-    return {"status": rec.status, "protocol_version": rec.protocol_version,
-            "recorded_at": rec.recorded_at}
+# --- status / listing ----------------------------------------------------------------
 
 
 @router.get("/status")
@@ -79,46 +69,13 @@ async def status() -> dict[str, Any]:
     return {
         "research_mode": mode,
         "active": events.active(),
-        # No consent read and no salt file when research mode is off.
-        "consent": _consent_view() if mode else None,
+        # No salt file when research mode is off.
         "participant_id": identity.participant_id() if mode else None,
         "session_id": identity.session_id(),
         "study_id": config.study_id(),
         "sources": sorted(s for s in events.SOURCES if config.source_enabled(s)) if mode else [],
         "queue": events.stats(),
     }
-
-
-class ConsentBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    action: Literal["grant", "withdraw"]
-    protocol_version: str | None = Field(default=None, max_length=128)
-
-
-@router.post("/consent")
-async def set_consent(body: ConsentBody, request: Request) -> dict[str, Any]:
-    if not config.research_mode():
-        raise HTTPException(status_code=409, detail="Research mode is off")
-    # CrossOriginWriteMiddleware lets a request with no Origin through (curl,
-    # the MCP client), and so would anything running as the user — the AI's
-    # run_command included, which must not be able to consent on the
-    # participant's behalf. Only a browser sets Sec-Fetch-Site, and a page
-    # cannot forge it, so "same-origin" means a Studio page the participant
-    # clicked in. Withdrawing stays open to every caller; the operator path
-    # for a grant is `python -m services.research consent grant`.
-    if body.action == "grant" and request.headers.get("sec-fetch-site") != "same-origin":
-        log.info("research_consent_grant_rejected",
-                 sec_fetch_site=(request.headers.get("sec-fetch-site") or "")[:32])
-        raise HTTPException(status_code=403, detail="Consent must be granted from Studio")
-    try:
-        if body.action == "grant":
-            await asyncio.to_thread(consent.grant, protocol_version=body.protocol_version)
-        else:
-            await asyncio.to_thread(consent.withdraw)
-    except OSError as exc:
-        log.warning("research_consent_write_failed", error=type(exc).__name__)
-        raise HTTPException(status_code=500, detail="Could not record consent")
-    return {"consent": _consent_view(), "active": events.active()}
 
 
 @router.get("/events")
