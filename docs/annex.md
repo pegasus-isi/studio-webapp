@@ -221,4 +221,7 @@ expires. Leftover requests that no node is left to end (retired or held) can
 be removed with **Close old requests**.
 
 From a terminal, `htcondor annex status $USER` reports the same thing the
-page shows.
+page shows. It counts only nodes that authenticate as
+`<you>@$(ANNEX_TOKEN_DOMAIN)`, so the image sets that to the access
+point's trust domain, `studio.pegasus-ai.org` (#711); without it the
+command said "not established" while nodes were connected.

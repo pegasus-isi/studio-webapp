@@ -546,3 +546,14 @@ def test_summarize_matches_a_request_id_condor_q_left_as_an_expression():
 def test_request_id_prefers_a_literal_value():
     assert annex._request_id({"hpc_annex_request_id": "r1", "globaljobid": "g"}) == "r1"
     assert annex._request_id({"hpc_annex_request_id": "/Expr(GlobalJobId)/"}) == "/Expr(GlobalJobId)/"
+
+
+def test_image_condor_config_names_the_annex_token_domain():
+    """`htcondor annex status` counts only slots authenticated as
+    <user>@$(ANNEX_TOKEN_DOMAIN); unset, that was the pod's hostname and the
+    command reported no nodes while three were connected (#711)."""
+    from pathlib import Path
+
+    conf = Path(__file__).resolve().parents[2] / "docker" / "htcondor" / "90-studio.conf"
+    lines = [line.split("#", 1)[0].strip() for line in conf.read_text().splitlines()]
+    assert "ANNEX_TOKEN_DOMAIN = studio.pegasus-ai.org" in lines
