@@ -1132,10 +1132,41 @@ def _requires_submit_approval(name: str, arguments: dict[str, Any]) -> bool:
     )
 
 
+def _always_requires_approval(name: str) -> bool:
+    """Pegasus tools that change the user's files (chat_tools.WRITE_TOOLS).
+
+    Asked every time, whatever the "Confirm shell commands" setting says: that
+    setting is about shell, and turning it off was never a decision to let the
+    assistant roll a project back unasked.
+    """
+    return name in _chat_tools.WRITE_TOOLS
+
+
+def _approval_kind(name: str, is_submit: bool) -> str:
+    if is_submit:
+        return "submit"
+    if name == "restore_project_version":
+        return "restore"
+    return "command"
+
+
 def _permission_summary(name: str, arguments: dict[str, Any]) -> str:
     """Human-readable one-liner for the approval card."""
     if name == "run_command":
         return str(arguments.get("command", "")).strip()
+    if name == "restore_project_version":
+        project = arguments.get("project_id") or "the selected workflow"
+        text = (
+            f"Restore {project} to version {str(arguments.get('rev', ''))[:12]}"
+        )
+        paths = arguments.get("paths")
+        if paths:
+            shown = paths if isinstance(paths, list) else [paths]
+            text += " (only " + ", ".join(str(p) for p in shown[:10])
+            text += ", …)" if len(shown) > 10 else ")"
+        if str(arguments.get("delete_new_files", "")).lower() in ("true", "1", "yes"):
+            text += "; also delete files created since"
+        return text
     return json.dumps(arguments)[:300]
 
 
@@ -1157,9 +1188,10 @@ async def _run_tool_gated(
     from services import chat_permissions
 
     is_submit = _requires_submit_approval(name, arguments)
-    gated = name in _APPROVAL_REQUIRED_TOOLS and (
-        require_approval or is_submit
-    )
+    gated = (
+        name in _APPROVAL_REQUIRED_TOOLS and (require_approval or is_submit)
+    ) or _always_requires_approval(name)
+    kind = _approval_kind(name, is_submit)
     if is_submit and not require_approval:
         log.info(
             "chat_submit_approval_forced",
@@ -1170,9 +1202,7 @@ async def _run_tool_gated(
     # both on). Record-only: nothing below depends on it.
     research_call = _research.chat_tool_call(
         name, arguments, request_id=request_id, gated=gated,
-        kind="submit" if is_submit else (
-            "command" if name in _APPROVAL_REQUIRED_TOOLS else "tool"
-        ),
+        kind=kind if gated or name in _APPROVAL_REQUIRED_TOOLS else "tool",
         root=WORKSPACE_ROOT,
     )
     if gated:
@@ -1180,21 +1210,20 @@ async def _run_tool_gated(
             "id": arguments.get("_call_id", ""),
             "name": name,
             "summary": _permission_summary(name, arguments),
-            "kind": "submit" if is_submit else "command",
+            "kind": kind,
         }}
         decision = await chat_permissions.await_decision(
             request_id, arguments["_call_id"]
         )
-        _research.chat_approval(
-            research_call, decision, "submit" if is_submit else "command"
-        )
+        _research.chat_approval(research_call, decision, kind)
         if decision != "approve":
             reason = (
                 "timed out waiting for approval"
                 if decision == "timeout"
                 else "denied by the user"
             )
-            result = f"Command not run — {reason}."
+            what = "Restore" if kind == "restore" else "Command"
+            result = f"{what} not run — {reason}."
             yield {"tool_call": {
                 "id": arguments["_call_id"], "name": name,
                 "arguments": _public_args(arguments),
@@ -1244,6 +1273,10 @@ def _change_claim(
     else is read-only: no claim.
     """
     try:
+        if name in _chat_tools.WRITE_TOOLS:
+            # The restore claims its own paths (routers/history.py); this
+            # only tells it whose name to claim them in.
+            return _chat_tools.acting_as("ai:pegasus-chat", request_id)
         if name == "run_command":
             from services.change_tracking.ledger import window_safely
 

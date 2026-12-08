@@ -257,6 +257,15 @@ curl -s -X POST localhost:8888/api/history/<project>/restore \
      -H 'Content-Type: application/json' -d '{"path":"wf.py","rev":"<sha>"}'
 ```
 
+In the chat, ask in plain words ("undo your last change", "put workflow.py
+back to this morning's version"). The assistant lists the project's versions
+(`list_project_history`), previews what restoring one would change
+(`preview_project_restore`) and restores it (`restore_project_version`) once
+you approve the prompt. That prompt appears every time, in both chat engines,
+even with "Confirm shell commands" off. Files created since that version are
+kept unless you ask for them to go. The restore is itself recorded, so it can
+be undone the same way.
+
 Set `STUDIO_CHANGE_TRACKING=0` to turn it off. Design, attribution levels and
 limits: [SPEC.md § Change tracking](SPEC.md#change-tracking).
 

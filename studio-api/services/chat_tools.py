@@ -13,13 +13,23 @@ an explicit id in their error text — the model relays that instead of
 guessing.
 
 Everything here is read-only and confined to what the run/project directories
-already expose, so none of it goes through the shell-approval gate.
+already expose, so none of it goes through the shell-approval gate — with one
+exception, listed in WRITE_TOOLS: ``restore_project_version`` puts a project's
+files back to an earlier version from its change history (routers/history.py).
+It writes, so both engines ask the user before it runs: the builtin loop
+through its approval card, OpenCode through a permission rule
+(knowledge/opencode.py). ``list_project_history`` and
+``preview_project_restore`` are its read-only halves: find the version, then
+show the user what would change.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import json
+from collections.abc import Iterator
 from typing import Any
 
 import structlog
@@ -33,6 +43,42 @@ _MAX_RUNS = 50
 _MAX_JOBS = 100
 _MAX_OUTPUT_FILES = 50
 _MAX_CARD_STDERR = 1000
+_MAX_HISTORY = 100
+_MAX_HISTORY_FILES = 20
+_MAX_RESTORE_ROWS = 100
+_MAX_RESTORE_PATHS = 50
+
+_PROJECT_ID_PARAM = {
+    "type": "string",
+    "description": (
+        "Workflow project id (list_workflow_projects). Defaults to the"
+        " active workflow context."
+    ),
+}
+_REV_PARAM = {
+    "type": "string",
+    "description": (
+        "A version's commit id from list_project_history (7-40 hex"
+        " characters). Files end up as they were right after that version,"
+        " so to undo a change pass the version before it."
+    ),
+}
+_PATHS_PARAM = {
+    "type": "array",
+    "items": {"type": "string"},
+    "description": (
+        "Optional project-relative files or directories to limit the restore"
+        " to, e.g. [\"workflow.py\"]. Omit to restore the whole project."
+    ),
+}
+_DELETE_NEW_PARAM = {
+    "type": "boolean",
+    "description": (
+        "Also delete files created after that version. Default false: they"
+        " are kept and listed. Only set it when the user asked for the"
+        " project to be exactly as it was."
+    ),
+}
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -163,9 +209,120 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_project_history",
+            "description": (
+                "List a workflow project's change history, newest first."
+                " Studio snapshots every save automatically in its own"
+                " git store (the project's own .git is never touched), so"
+                " each version has a commit id, a time, who made it"
+                " (user, ai:<assistant>, or unknown for edits from outside"
+                " Studio) and the files it changed. Use it when the user"
+                " wants to undo a change, go back to an earlier version or"
+                " see what changed and who changed it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": _PROJECT_ID_PARAM,
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Optional project-relative file to show only"
+                            " the versions that changed it."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "How many versions (default 20, max 100).",
+                    },
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "preview_project_restore",
+            "description": (
+                "Show what restore_project_version would do, without"
+                " changing anything: for each file, restore (changed"
+                " since), recreate (deleted since), keep or delete (created"
+                " since), or skip with a reason. Call this before"
+                " restore_project_version and tell the user what will"
+                " change."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": _PROJECT_ID_PARAM,
+                    "rev": _REV_PARAM,
+                    "paths": _PATHS_PARAM,
+                    "delete_new_files": _DELETE_NEW_PARAM,
+                },
+                "required": ["rev"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "restore_project_version",
+            "description": (
+                "Put a workflow project's files back the way they were at"
+                " an earlier version from list_project_history. Only when"
+                " the user asked to restore, undo or go back, and after"
+                " preview_project_restore. This writes files, so the user"
+                " is asked to approve it. Nothing is lost: the restore is"
+                " recorded as a new version, and what it overwrote stays in"
+                " history, so it can be undone by restoring the version"
+                " just before it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project_id": _PROJECT_ID_PARAM,
+                    "rev": _REV_PARAM,
+                    "paths": _PATHS_PARAM,
+                    "delete_new_files": _DELETE_NEW_PARAM,
+                },
+                "required": ["rev"],
+            },
+        },
+    },
 ]
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOL_DEFINITIONS}
+
+# Tools that change the user's files. Each engine must ask before running one:
+# routers/chat.py gates these on every call, knowledge/opencode.py sets an
+# "ask" permission for each. Everything else in TOOL_NAMES is read-only.
+WRITE_TOOLS = frozenset({"restore_project_version"})
+
+_HISTORY_TOOLS = frozenset(
+    {"list_project_history", "preview_project_restore", "restore_project_version"}
+)
+
+# Who a write tool acts as, for the change history's attribution. The builtin
+# loop sets ("ai:pegasus-chat", request id), the MCP endpoint ("ai:opencode",
+# None). A context variable rather than another execute() argument so the loop's
+# tests can keep faking _execute_tool with its current signature.
+_ACTOR: contextvars.ContextVar[tuple[str, str | None]] = contextvars.ContextVar(
+    "chat_tools_actor", default=("ai:assistant", None)
+)
+
+
+@contextlib.contextmanager
+def acting_as(actor: str, session_id: str | None = None) -> Iterator[None]:
+    """Attribute writes made by tools called inside the block."""
+    token = _ACTOR.set((actor, session_id))
+    try:
+        yield
+    finally:
+        _ACTOR.reset(token)
 
 
 def _scoped(scope: dict[str, Any] | None, scope_type: str) -> str | None:
@@ -216,6 +373,8 @@ async def execute(
         if name == "list_workflow_runs":
             project_id = arguments.get("project_id") or _scoped(scope, "workflow")
             return await _list_runs(project_id)
+        if name in _HISTORY_TOOLS:
+            return await _history_tool(name, arguments, scope)
 
         # Everything below is per-run.
         run_id = arguments.get("run_id") or _scoped(scope, "run")
@@ -405,3 +564,169 @@ async def _outputs(run_dir: str) -> str:
         ),
     )
     return json.dumps(result, indent=1)
+
+
+# --- change history (list / preview / restore) -------------------------------
+
+
+def _need_project_id() -> str:
+    return (
+        "Error: no project_id given and no workflow is selected in the chat"
+        " context. Pass project_id explicitly (list_workflow_projects shows"
+        " them), or ask the user which workflow they mean."
+    )
+
+
+def _restore_paths(arguments: dict[str, Any]) -> list[str] | None | str:
+    """The ``paths`` argument as a list, None for "whole project", or an
+    error string."""
+    raw = arguments.get("paths")
+    if raw in (None, "", []):
+        return None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not all(isinstance(p, str) for p in raw):
+        return "Error: paths must be a list of project-relative file paths."
+    if len(raw) > _MAX_RESTORE_PATHS:
+        return f"Error: at most {_MAX_RESTORE_PATHS} paths per restore."
+    # Tolerate the "./x" and "x/" spellings models produce; the router still
+    # refuses anything that is not a normalized relative path.
+    return [p.strip().removeprefix("./").rstrip("/") for p in raw if p.strip()] or None
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes")
+    return bool(value)
+
+
+def _version_row(c: dict[str, Any]) -> dict[str, Any]:
+    files = c.get("files") or []
+    row: dict[str, Any] = {
+        "rev": str(c.get("sha", ""))[:12],
+        "time": c.get("ts"),
+        "by": c.get("actor"),
+        "summary": c.get("subject"),
+        "files": [
+            f"{f.get('change_type')} {f.get('path')}"
+            + (f" (from {f['old_path']})" if f.get("old_path") else "")
+            for f in files[:_MAX_HISTORY_FILES]
+        ],
+    }
+    if len(files) > _MAX_HISTORY_FILES:
+        row["files_total"] = len(files)
+    if c.get("session_id"):
+        row["chat_session"] = c["session_id"]
+    if c.get("baseline"):
+        row["baseline"] = True
+    return row
+
+
+async def _history_tool(
+    name: str, arguments: dict[str, Any], scope: dict[str, Any] | None
+) -> str:
+    """The three history tools. HTTP refusals from the history router come
+    back as error text — the same reasons the History screen gives."""
+    from fastapi import HTTPException
+
+    from routers import history
+
+    project_id = arguments.get("project_id") or _scoped(scope, "workflow")
+    if not project_id:
+        return _need_project_id()
+    project_id = str(project_id)
+    try:
+        if name == "list_project_history":
+            return await _list_history(history, project_id, arguments)
+
+        rev = str(arguments.get("rev") or "").strip().lower()
+        if not rev:
+            return "Error: rev is required — a commit id from list_project_history."
+        paths = _restore_paths(arguments)
+        if isinstance(paths, str):
+            return paths
+        plan = await history.plan_restore(
+            project_id, rev, paths,
+            delete_new_files=_as_bool(arguments.get("delete_new_files")),
+        )
+        if name == "preview_project_restore":
+            return _format_restore(plan, applied=False)
+        actor, session_id = _ACTOR.get()
+        result = await history.apply_restore(plan, actor=actor, session_id=session_id)
+        log.info(
+            "chat_history_restore", project_id=project_id, rev=plan["rev"],
+            actor=actor, files=len(result["files"]),
+        )
+        return _format_restore(result, applied=True)
+    except HTTPException as exc:
+        detail = str(exc.detail)
+        if exc.status_code == 404 and detail == "No history for this project":
+            detail += (
+                f" ({project_id!r}). Change history covers projects under"
+                " ~/workflows; list_workflow_projects shows their ids."
+            )
+        return f"Error: {detail}"
+
+
+async def _list_history(history: Any, project_id: str, arguments: dict[str, Any]) -> str:
+    from services.change_tracking import store
+
+    history._require_enabled()
+    history._require_repo(project_id)
+    path = arguments.get("path") or None
+    rel = history._resolve_path(project_id, str(path))[0] if path else None
+    try:
+        limit = int(arguments.get("limit") or 20)
+    except (TypeError, ValueError):
+        limit = 20
+    limit = max(1, min(limit, _MAX_HISTORY))
+    commits = await history._store_call(
+        "log", project_id, store.log(project_id, path=rel, limit=limit)
+    )
+    return json.dumps(
+        {
+            "project_id": project_id,
+            "path": rel,
+            "versions": [_version_row(c) for c in commits],
+            "note": (
+                "Newest first. A baseline version is the project as it was"
+                " when tracking started. Pass a version's rev to"
+                " preview_project_restore."
+            ),
+        },
+        indent=1,
+    )
+
+
+def _format_restore(plan: dict[str, Any], *, applied: bool) -> str:
+    files = plan.get("files") or []
+    counts: dict[str, int] = {}
+    for f in files:
+        counts[f["action"]] = counts.get(f["action"], 0) + 1
+    out: dict[str, Any] = {
+        "project_id": plan.get("project_id"),
+        "rev": str(plan.get("rev", ""))[:12],
+        "version": plan.get("commit"),
+        "counts": counts,
+        "files": files[:_MAX_RESTORE_ROWS],
+    }
+    if len(files) > _MAX_RESTORE_ROWS:
+        out["files_total"] = len(files)
+    if applied:
+        failed = [f for f in files if f.get("ok") is False]
+        out["failed"] = len(failed)
+        out["note"] = (
+            "Restored. This is recorded as a new version; to undo it, restore"
+            " the newest version from before this one."
+            if not failed
+            else "Some files could not be restored; see each file's error."
+        )
+    elif not any(f["action"] in ("restore", "recreate", "delete") for f in files):
+        out["note"] = "Nothing to restore: these files already match that version."
+    else:
+        out["note"] = (
+            "Preview only; nothing was changed. Tell the user what will"
+            " change, then call restore_project_version with the same"
+            " arguments if they want it."
+        )
+    return json.dumps(out, indent=1)

@@ -581,6 +581,32 @@ directories are not recordable (git tracks files). The full list lives in
   stays in the shadow repo after the file is fixed; purge with
   `DELETE /api/history/{project_id}?confirm={project_id}`.
 
+### Restoring from chat
+
+Three Pegasus tools in `services/chat_tools.py`, so both chat engines get them:
+`list_project_history` (versions, newest first, with actor and files),
+`preview_project_restore` (what a restore would do, writes nothing) and
+`restore_project_version` (does it). The last two take `rev`, optional
+`paths` and `delete_new_files`, and share `routers/history.py`'s
+`plan_restore`/`apply_restore`, built on the same `restore_path` the
+`POST …/restore` endpoint uses, so the refusals match it.
+
+- **Whole-version restore.** The tracker is flushed first, then every path
+  that differs between `rev` and HEAD gets an action: `restore` (changed
+  since), `recreate` (deleted since), `keep` or `delete` (created since; kept
+  unless `delete_new_files`), or `skip` with a reason (ignored, protected,
+  symlink). More than 200 files to change is refused; narrow it with `paths`.
+- **Always approved by the user.** `chat_tools.WRITE_TOOLS` names the tools that
+  write. The builtin loop shows its approval card (`kind: "restore"`) for them
+  on every call, independent of "Confirm shell commands"; the generated
+  `opencode.json` sets `pegasus_restore_project_version: "ask"`.
+- **Attribution.** The writes are claimed as `ai:pegasus-chat` with the turn's
+  request id (builtin) or `ai:opencode` (MCP), with `operation=restore` and the
+  source commit, and appear in history as a new version. Nothing is rewritten.
+- **The project's own `.git` is not involved.** `STUDIO_ENV.md` tells
+  assistants to use these tools, not `git checkout`/`reset` in the project, for
+  "undo" requests.
+
 ### Research mode
 
 With `STUDIO_RESEARCH_MODE=1` (see "Research data"), the tracker changes in

@@ -463,3 +463,51 @@ def test_non_workflow_path_gets_no_lookup_hint(monkeypatch):
 
     final = _final_text(asyncio.run(go()), chat)
     assert "list_workflow_projects" not in final
+
+
+# --- restore_project_version: always asked, whatever the shell setting -------
+
+
+def _restore_gate(monkeypatch, decision):
+    from routers import chat
+    from services import chat_tools
+
+    ran = []
+
+    async def fake_execute(name, args, scope=None):
+        # The loop's change claim names the assistant and this turn.
+        ran.append((name, args, chat_tools._ACTOR.get()))
+        return "RESTORED"
+
+    monkeypatch.setattr(chat, "_execute_tool", fake_execute)
+
+    async def go():
+        agen = chat._run_tool_gated(
+            "restore_project_version",
+            {"project_id": "p", "rev": "abc1234def", "paths": ["workflow.py"],
+             "_call_id": "cidRestore"},
+            request_id="ridRestore",
+            require_approval=False,  # the shell setting is off
+        )
+        return await _drive(agen, "ridRestore", "cidRestore", decision)
+
+    events = asyncio.run(go())
+    permission = next(
+        e["permission_request"] for e in events if "permission_request" in e
+    )
+    return chat, events, permission, ran
+
+
+def test_restore_is_gated_even_with_shell_approval_off(monkeypatch):
+    chat, events, permission, ran = _restore_gate(monkeypatch, "deny")
+    assert permission["kind"] == "restore"
+    assert "Restore p to version abc1234def" in permission["summary"]
+    assert "workflow.py" in permission["summary"]
+    assert ran == []
+    assert _final_text(events, chat) == "Restore not run — denied by the user."
+
+
+def test_restore_runs_as_the_assistant_when_approved(monkeypatch):
+    chat, events, permission, ran = _restore_gate(monkeypatch, "approve")
+    assert _final_text(events, chat) == "RESTORED"
+    assert ran and ran[0][2] == ("ai:pegasus-chat", "ridRestore")

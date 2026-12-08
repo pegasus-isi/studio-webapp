@@ -42,7 +42,7 @@ export type PendingApproval = {
   id: string;
   name: string;
   summary: string;
-  kind?: "submit" | "command";
+  kind?: "submit" | "command" | "restore";
 };
 
 export interface ChatMsg {

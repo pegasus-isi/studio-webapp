@@ -512,6 +512,38 @@ async def log(project_id: str, *, path: str | None = None, limit: int = 50) -> l
     return commits
 
 
+async def commit_info(project_id: str, sha: str) -> dict | None:
+    """One commit in ``log``'s shape, or None. ``sha`` must already be
+    resolved (``resolve_rev``): it goes into argv as a revision."""
+    commits = _parse_log(await git(
+        project_id, "log", "-z", "--raw", "-M", "--no-abbrev", _LOG_FORMAT,
+        "--max-count=1", sha,
+    ))
+    if not commits:
+        return None
+    commits[0].pop("_changes", None)
+    return commits[0]
+
+
+async def changed_since(project_id: str, sha: str) -> list[tuple[str, str]]:
+    """``(status, path)`` for every path that differs between ``sha`` and HEAD,
+    renames split into a delete and an add. Status is git's, read from sha's
+    side: ``A`` exists now but not at sha, ``D`` existed at sha but not now,
+    ``M``/``T`` differ. Empty when sha is HEAD or there is no HEAD."""
+    current = await head(project_id)
+    if not current or current == sha:
+        return []
+    out = await git(project_id, "diff", "--name-status", "-z", "--no-renames",
+                    sha, current)
+    tokens = [t.decode("utf-8", "surrogateescape") for t in out.split(b"\0")]
+    pairs: list[tuple[str, str]] = []
+    for i in range(0, len(tokens) - 1, 2):
+        status, path = tokens[i].strip(), tokens[i + 1]
+        if status and path:
+            pairs.append((status[0], path))
+    return pairs
+
+
 async def blob_sizes(project_id: str, shas: list[str]) -> dict[str, int]:
     wanted = sorted({s for s in shas if s and set(s) != {"0"}})
     if not wanted:

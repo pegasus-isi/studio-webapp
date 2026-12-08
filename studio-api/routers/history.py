@@ -35,6 +35,7 @@ import os
 import posixpath
 import re
 import secrets
+import stat
 from typing import Any, Literal
 
 import structlog
@@ -594,58 +595,57 @@ def _window_accepts(window: Any, name: str) -> bool:
     return name in params
 
 
-def _restore_window(target: str, sha: str) -> Any:
-    """The user/explicit window around a restore's write.
+def _restore_window(
+    target: str, sha: str, *, actor: str = "user", session_id: str | None = None
+) -> Any:
+    """The explicit claim around a restore's write.
 
-    The v2 ledger takes ``operation``/``detail`` (so the File.Edit event is
-    marked X-Restore with its source commit); v1's does not, and an older or
-    fake ledger must still get a window — hence the signature check and the
-    TypeError fallback.
+    The actor is the user for the History screen's Restore button and the
+    assistant when a chat tool restores on the user's say-so. The v2 ledger
+    takes ``operation``/``detail`` (so the File.Edit event is marked X-Restore
+    with its source commit); v1's does not, and an older or fake ledger must
+    still get a window — hence the signature check and the TypeError fallback.
     """
     window = ledger_mod.ledger.window
+    base: dict[str, Any] = {"actor": actor, "actor_source": "explicit"}
+    if session_id:
+        base["session_id"] = session_id
     if _window_accepts(window, "operation") and _window_accepts(window, "detail"):
         try:
-            return window(
-                [target], actor="user", actor_source="explicit",
-                operation="restore", detail=sha,
-            )
+            return window([target], **base, operation="restore", detail=sha)
         except TypeError:
             pass
-    return window([target], actor="user", actor_source="explicit")
+    return window([target], **base)
 
 
-def _emit_restore(project_id: str, rel: str, sha: str, size: int) -> None:
+def _emit_restore(
+    project_id: str, rel: str, sha: str, size: int, *,
+    actor: str = "user", removed: bool = False,
+) -> None:
     """Record X-History.Restore in the research log. Never raises, never blocks:
     research may be off or its modules absent, and the restore already happened."""
     try:
         from services.research import events as research_events
 
+        payload: dict[str, Any] = {"source_commit": sha, "bytes": size}
+        if removed:
+            payload["removed"] = True
         research_events.emit(
             "X-History.Restore",
             source="files",
-            initiator="UserDirectAction",
-            actor="user",
+            initiator="ToolReaction" if actor.startswith("ai:") else "UserDirectAction",
+            actor=actor,
             actor_source="explicit",
             project_id=project_id,
             path=rel,
-            payload={"source_commit": sha, "bytes": size},
+            payload=payload,
         )
     except Exception as exc:  # noqa: BLE001 — research logging is best-effort
         log.debug("history_restore_emit_skipped", error=type(exc).__name__)
 
 
-@router.post("/{project_id}/restore")
-async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
-    """Put a file back the way it was at `rev`.
-
-    The write is the user's (claimed user/explicit for its duration) and is
-    itself recorded as a new change — restoring never rewrites history.
-    """
-    _require_enabled()
-    _require_repo(project_id)
-    rel, _ = _resolve_path(project_id, req.path)
-    sha = await _resolve(project_id, req.rev)
-
+def _restore_target(project_id: str, rel: str) -> tuple[str, str]:
+    """(project dir, absolute target) for a validated rel, or 409."""
     project_real = _project_dir(project_id)
     target = os.path.join(project_real, rel)
     # No symlink anywhere on the way: `_resolve_path` only proved the final
@@ -656,6 +656,20 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     if not os.path.isdir(project_real):
         # Never recreate a deleted project as a side effect of a restore.
         raise HTTPException(status_code=409, detail="Project directory no longer exists")
+    return project_real, target
+
+
+async def restore_path(
+    project_id: str, rel: str, sha: str, *,
+    actor: str = "user", session_id: str | None = None,
+) -> int:
+    """Write ``rel`` back as it was at ``sha``; returns the bytes written.
+
+    ``rel`` must have come through `_resolve_path` and ``sha`` through
+    `_resolve`. Raises HTTPException, so the endpoint and the chat tools give
+    the same refusals for the same reasons.
+    """
+    project_real, target = _restore_target(project_id, rel)
 
     mode = await _blob_mode(project_id, sha, rel)
     if mode is None:
@@ -673,7 +687,9 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
 
     with contextlib.ExitStack() as stack:
         try:
-            stack.enter_context(_restore_window(target, sha))
+            stack.enter_context(
+                _restore_window(target, sha, actor=actor, session_id=session_id)
+            )
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
         try:
@@ -692,10 +708,180 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
             raise HTTPException(status_code=500, detail="Could not write the file")
 
     log.info(
-        "history_restored", project_id=project_id, path=rel, rev=sha, bytes=len(content)
+        "history_restored", project_id=project_id, path=rel, rev=sha,
+        bytes=len(content), actor=actor,
     )
-    _emit_restore(project_id, rel, sha, len(content))
-    return {"restored": rel, "rev": sha, "bytes": len(content)}
+    _emit_restore(project_id, rel, sha, len(content), actor=actor)
+    return len(content)
+
+
+def _unlink_regular(target: str) -> None:
+    """Remove target if it is a regular file. Runs in a worker thread."""
+    st = os.lstat(target)
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError("restore target is a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise IsADirectoryError(target)
+    os.unlink(target)
+
+
+async def remove_path(
+    project_id: str, rel: str, sha: str, *,
+    actor: str = "user", session_id: str | None = None,
+) -> None:
+    """Delete ``rel``, which did not exist at ``sha`` — the other half of
+    putting a whole project back the way it was. The delete is recorded as a
+    change like any other, so the file stays recoverable from history."""
+    _, target = _restore_target(project_id, rel)
+    with contextlib.ExitStack() as stack:
+        try:
+            stack.enter_context(
+                _restore_window(target, sha, actor=actor, session_id=session_id)
+            )
+        except Exception as exc:  # noqa: BLE001 — attribution is best-effort
+            log.warning("change_claim_failed", source="history_restore", error=repr(exc))
+        try:
+            await asyncio.to_thread(_unlink_regular, target)
+        except FileNotFoundError:
+            return
+        except IsADirectoryError:
+            raise HTTPException(status_code=409, detail="Not a regular file")
+        except PermissionError:
+            raise HTTPException(status_code=409, detail="Path goes through a symlink")
+        except OSError as exc:
+            log.error(
+                "history_remove_failed", project_id=project_id, path=rel,
+                error=repr(exc)[:500],
+            )
+            raise HTTPException(status_code=500, detail="Could not remove the file")
+    log.info("history_removed", project_id=project_id, path=rel, rev=sha, actor=actor)
+    _emit_restore(project_id, rel, sha, 0, actor=actor, removed=True)
+
+
+# A whole-version restore that would touch more files than this is refused:
+# the model should narrow it with `paths`, and the user should get a list
+# they can actually read before approving it.
+MAX_RESTORE_FILES = 200
+
+# What restoring does to a path, keyed by git's status for sha..HEAD.
+_RESTORE_ACTIONS = {"M": "restore", "T": "restore", "D": "recreate"}
+
+
+def _under(path: str, prefixes: list[str]) -> bool:
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
+
+async def plan_restore(
+    project_id: str,
+    rev: str,
+    paths: list[str] | None = None,
+    *,
+    delete_new_files: bool = False,
+) -> dict[str, Any]:
+    """What putting a project (or some of its paths) back to ``rev`` involves.
+
+    Pending edits are committed first (`tracker.flush`), so the comparison is
+    against what is on disk now and everything a restore overwrites is already
+    in history — that is what makes a restore undoable. Each file gets an
+    action: ``restore`` (changed since), ``recreate`` (deleted since),
+    ``delete`` or ``keep`` (created since; kept unless ``delete_new_files``),
+    or ``skip`` with a reason. Raises HTTPException.
+    """
+    _require_enabled()
+    _require_repo(project_id)
+    sha = await _resolve(project_id, rev)
+    prefixes = [_resolve_path(project_id, p)[0] for p in paths] if paths else None
+
+    with contextlib.suppress(Exception):
+        await tracker.flush(project_id, timeout=15.0)
+
+    commit = await _store_call(
+        "commit_info", project_id, store.commit_info(project_id, sha)
+    )
+    changed = await _store_call(
+        "changed_since", project_id, store.changed_since(project_id, sha)
+    )
+    files: list[dict[str, Any]] = []
+    for status, path in changed:
+        if prefixes is not None and not _under(path, prefixes):
+            continue
+        if status == "A":
+            action = "delete" if delete_new_files else "keep"
+        else:
+            action = _RESTORE_ACTIONS.get(status, "skip")
+        entry: dict[str, Any] = {"path": path, "action": action}
+        if action == "skip":
+            entry["reason"] = f"unsupported change type {status}"
+        else:
+            try:
+                _resolve_path(project_id, path)
+            except HTTPException as exc:
+                entry.update(action="skip", reason=str(exc.detail))
+        files.append(entry)
+
+    acting = [f for f in files if f["action"] in ("restore", "recreate", "delete")]
+    if len(acting) > MAX_RESTORE_FILES:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"That restore would change {len(acting)} files (limit"
+                f" {MAX_RESTORE_FILES}); narrow it with paths"
+            ),
+        )
+    return {
+        "project_id": project_id,
+        "rev": sha,
+        "commit": {
+            k: (commit or {}).get(k)
+            for k in ("ts", "subject", "actor", "session_id", "baseline")
+        },
+        "files": files,
+    }
+
+
+async def apply_restore(
+    plan: dict[str, Any], *, actor: str, session_id: str | None = None
+) -> dict[str, Any]:
+    """Carry out a `plan_restore` plan. One file failing does not stop the
+    rest; each comes back with its outcome."""
+    project_id, sha = plan["project_id"], plan["rev"]
+    results: list[dict[str, Any]] = []
+    for f in plan["files"]:
+        action = f["action"]
+        out = dict(f)
+        if action in ("restore", "recreate"):
+            try:
+                out["bytes"] = await restore_path(
+                    project_id, f["path"], sha, actor=actor, session_id=session_id
+                )
+                out["ok"] = True
+            except HTTPException as exc:
+                out.update(ok=False, error=str(exc.detail))
+        elif action == "delete":
+            try:
+                await remove_path(
+                    project_id, f["path"], sha, actor=actor, session_id=session_id
+                )
+                out["ok"] = True
+            except HTTPException as exc:
+                out.update(ok=False, error=str(exc.detail))
+        results.append(out)
+    return {**plan, "files": results}
+
+
+@router.post("/{project_id}/restore")
+async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
+    """Put a file back the way it was at `rev`.
+
+    The write is the user's (claimed user/explicit for its duration) and is
+    itself recorded as a new change — restoring never rewrites history.
+    """
+    _require_enabled()
+    _require_repo(project_id)
+    rel, _ = _resolve_path(project_id, req.path)
+    sha = await _resolve(project_id, req.rev)
+    size = await restore_path(project_id, rel, sha)
+    return {"restored": rel, "rev": sha, "bytes": size}
 
 
 @router.delete("/{project_id}")

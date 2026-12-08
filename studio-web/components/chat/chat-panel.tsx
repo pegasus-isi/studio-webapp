@@ -510,7 +510,9 @@ function ApprovalCard({ req }: { req: PendingApproval }) {
         </svg>
         {req.kind === "submit"
           ? "Approve workflow submission?"
-          : "Approve shell command?"}
+          : req.kind === "restore"
+            ? "Approve restoring an earlier version?"
+            : "Approve shell command?"}
       </div>
       {/* Full contrast, deliberately. This is the command you are about to
           authorise — the one string in the app that must not be rendered in a

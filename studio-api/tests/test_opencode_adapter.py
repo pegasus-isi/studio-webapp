@@ -267,7 +267,9 @@ def test_permission_defaults_to_asking_for_bash(tmp_path, monkeypatch):
     config = json.loads(
         (tmp_path / ".config" / "opencode" / "opencode.json").read_text()
     )
-    assert config["permission"] == {"bash": "ask"}
+    assert config["permission"] == {
+        "bash": "ask", "pegasus_restore_project_version": "ask",
+    }
 
 
 def test_permission_allows_bash_when_command_approval_is_disabled(
@@ -294,7 +296,10 @@ def test_permission_allows_bash_when_command_approval_is_disabled(
     config = json.loads(
         (tmp_path / ".config" / "opencode" / "opencode.json").read_text()
     )
-    assert config["permission"] == {"bash": "allow"}
+    # Restoring a project is asked about whatever the shell setting says.
+    assert config["permission"] == {
+        "bash": "allow", "pegasus_restore_project_version": "ask",
+    }
 
 
 def test_config_changed_only_when_generated_config_changes(tmp_path, monkeypatch):

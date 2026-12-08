@@ -15,10 +15,15 @@ engines, and a description improved for one is improved for both — the
 alternative is two lists that drift, and the drifted one is always the one
 nobody is looking at.
 
-**Read-only, and only the Pegasus tools.** The five generic file and shell
-tools the builtin loop carries are deliberately absent: OpenCode has its own,
-with its own permission system, and a second `run_command` reachable from the
-same session would be a second gate to keep honest. Nothing here writes.
+**Only the Pegasus tools, and read-only but for one.** The five generic file
+and shell tools the builtin loop carries are deliberately absent: OpenCode has
+its own, with its own permission system, and a second `run_command` reachable
+from the same session would be a second gate to keep honest. The one tool
+here that writes is ``restore_project_version`` (``chat_tools.WRITE_TOOLS``),
+which puts a project back to an earlier version from its change history; the
+generated opencode.json makes OpenCode ask the user before every call to it,
+and its writes are attributed to ``ai:opencode`` — the only client of this
+endpoint.
 
 The transport is MCP's Streamable HTTP, stateless: one JSON-RPC request per
 POST, answered with JSON. No session id is issued because there is no
@@ -108,8 +113,13 @@ async def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
                     "Pegasus workflow tools for this Studio session: list the"
                     " user's workflow projects and runs, read a run's live"
                     " status, jobs and outputs, and diagnose a failed run."
-                    " Read-only. Pass the workflow or run id named in the"
-                    " conversation's Active Context when there is one."
+                    " Also a project's change history: Studio snapshots"
+                    " every save, so list_project_history shows earlier"
+                    " versions and restore_project_version puts files back"
+                    " when the user asks to undo or go back (preview first)."
+                    " All read-only except restore_project_version, which"
+                    " the user approves. Pass the workflow or run id named"
+                    " in the conversation's Active Context when there is one."
                 ),
             },
         )
@@ -130,7 +140,8 @@ async def _handle(message: dict[str, Any]) -> dict[str, Any] | None:
             # run/project id from the panel's context picker, but an MCP call
             # arrives from an agent Studio is not driving. The Active Context
             # block names the ids instead, and the model passes them.
-            output = await chat_tools.execute(str(name), arguments, None)
+            with chat_tools.acting_as("ai:opencode"):
+                output = await chat_tools.execute(str(name), arguments, None)
         except Exception as e:
             log.warning("mcp_tool_failed", tool=name, error=str(e))
             # A failed tool is a result, not a protocol error: the agent should

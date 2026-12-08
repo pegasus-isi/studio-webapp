@@ -35,10 +35,12 @@ def test_initialize_announces_tools_and_echoes_the_protocol(client):
     assert result["protocolVersion"] == mcp_router.PROTOCOL_VERSION
     assert "tools" in result["capabilities"]
     assert result["serverInfo"]["name"] == "pegasus"
-    # The instructions tell the agent these are read-only and how the ids
-    # reach it, which is the difference between a tool it uses and one it
-    # guesses at.
-    assert "read-only" in result["instructions"].lower()
+    # The instructions tell the agent which tools only read, which one writes
+    # and how the ids reach it, which is the difference between a tool it
+    # uses and one it guesses at.
+    instructions = result["instructions"].lower()
+    assert "read-only except restore_project_version" in instructions
+    assert "preview first" in instructions
 
 
 def test_the_tool_list_is_the_one_in_chat_tools(client):
@@ -49,10 +51,31 @@ def test_the_tool_list_is_the_one_in_chat_tools(client):
         entry["function"]["name"] for entry in chat_tools.TOOL_DEFINITIONS
     }
     assert served == declared
-    # Six read-only Pegasus tools, and none of the builtin loop's file or shell
-    # tools: OpenCode has its own, with its own permission gate.
+    # The Pegasus tools, and none of the builtin loop's file or shell tools:
+    # OpenCode has its own, with its own permission gate. The one that writes
+    # is gated by an "ask" rule in the generated opencode.json.
     assert "run_command" not in served
     assert "write_file" not in served
+    assert chat_tools.WRITE_TOOLS == {"restore_project_version"}
+
+
+def test_mcp_calls_act_as_opencode(client, monkeypatch):
+    """A restore through MCP is filed under the OpenCode engine, not "unknown"
+    or the builtin chat."""
+    seen = {}
+
+    async def fake_execute(name, args, scope):
+        seen["actor"] = chat_tools._ACTOR.get()
+        return "ok"
+
+    monkeypatch.setattr(chat_tools, "execute", fake_execute)
+    _rpc(
+        client,
+        "tools/call",
+        {"name": "restore_project_version", "arguments": {"rev": "abc1234"}},
+        request_id=9,
+    )
+    assert seen["actor"] == ("ai:opencode", None)
 
 
 def test_every_tool_carries_a_description_and_a_schema(client):
