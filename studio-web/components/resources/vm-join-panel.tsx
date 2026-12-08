@@ -156,8 +156,10 @@ export function VmJoinPanel({ annex }: { annex: AnnexStatus }) {
             </p>
             <Cmd>{joinCmd}</Cmd>
             <p className={`mt-1 ${HINT}`}>
-              It installs HTCondor, and the Apptainer that comes with it for container steps, under{" "}
-              <code className="font-mono">/var/lib/studio-annex</code> and runs it as the <code className="font-mono">studio-annex</code> service. The node appears
+              It installs HTCondor under <code className="font-mono">/var/lib/studio-annex</code> (and
+              the Apptainer that comes with it, for container steps, under{" "}
+              <code className="font-mono">/opt/studio-annex</code>) and runs it as the{" "}
+              <code className="font-mono">studio-annex</code> service. The node appears
               within a minute or two, rejoins after a reboot, and does not leave when idle. Watch it
               with <code className="font-mono">sudo journalctl -u studio-annex -f</code>.
             </p>

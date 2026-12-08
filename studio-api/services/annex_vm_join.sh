@@ -69,11 +69,15 @@ has_apptainer() {
   PATH=/usr/bin:/bin:/usr/local/bin command -v apptainer >/dev/null ||
     PATH=/usr/bin:/bin:/usr/local/bin command -v singularity >/dev/null
 }
-# Our own link from an earlier run would dangle once its target is removed.
-if [ "$(readlink /usr/bin/apptainer 2>/dev/null)" = "$D/apptainer/usr/libexec/apptainer" ]; then
-  rm -f /usr/bin/apptainer
-fi
-rm -rf "${D:?}/apptainer"
+# Root-owned, outside $D: studio-annex owns $D and could replace anything
+# under it, and /usr/bin/apptainer is also run by administrators, as root.
+A=/opt/studio-annex/apptainer
+# Our own link from an earlier run would dangle once its target is removed
+# ($D/apptainer was an earlier, user-writable location: drop it).
+case "$(readlink /usr/bin/apptainer 2>/dev/null)" in
+  "$A/usr/libexec/apptainer" | "$D/apptainer/usr/libexec/apptainer") rm -f /usr/bin/apptainer ;;
+esac
+rm -rf "${D:?}/apptainer" "${A:?}"
 for f in "$D"/.hpc-annex/binaries/condor-*.tar.gz; do
   [ -f "$f" ] || continue
   t=$(mktemp -d)
@@ -95,28 +99,29 @@ for f in "$D"/.hpc-annex/binaries/condor-*.tar.gz; do
   # apptainer or singularity executable" when there is none. The node's own
   # Apptainer comes inside this tarball, where only HTCondor looks, so the
   # slot says HasSingularity while every container step fails. Unpack that
-  # copy somewhere stable and link it into /usr/bin; nothing is installed
-  # from a package repository. A VM's own Apptainer is left alone.
+  # copy into $A, owned by root, and link it into /usr/bin; nothing is
+  # installed from a package repository. A VM's own Apptainer is left alone.
   arch=$(uname -m)
   if ! has_apptainer && [ -x "$t/$top/usr/libexec/apptainer" ] && [ -d "$t/$top/usr/$arch" ]; then
-    mkdir -p "$D/apptainer/usr/libexec"
-    cp -a "$t/$top/usr/libexec/apptainer" "$D/apptainer/usr/libexec/"
-    cp -a "$t/$top/usr/$arch" "$D/apptainer/usr/"
-    cp -a "$t/$top/usr/libexec/condor/exit_37.sif" "$D/apptainer/" 2>/dev/null || true
-    chown -R studio-annex: "$D/apptainer"
-    ln -sfn "$D/apptainer/usr/libexec/apptainer" /usr/bin/apptainer
+    mkdir -p "$A/usr/libexec"
+    cp -a "$t/$top/usr/libexec/apptainer" "$A/usr/libexec/"
+    cp -a "$t/$top/usr/$arch" "$A/usr/"
+    cp -a "$t/$top/usr/libexec/condor/exit_37.sif" "$A/" 2>/dev/null || true
+    chown -R root:root /opt/studio-annex
+    chmod -R go-w /opt/studio-annex
+    ln -sfn "$A/usr/libexec/apptainer" /usr/bin/apptainer
     echo "Linked HTCondor's Apptainer to /usr/bin/apptainer."
   fi
   rm -rf "$t"
 done
 # Check that a step could start a container, as the user steps run as.
 if has_apptainer; then
-  if [ -f "$D/apptainer/exit_37.sif" ]; then
+  if [ -f "$A/exit_37.sif" ]; then
     rc=0
-    su studio-annex -c "cd '$D' && apptainer exec --contain --ipc --cleanenv apptainer/exit_37.sif /exit_37" >/dev/null 2>&1 || rc=$?
+    su studio-annex -c "cd '$D' && apptainer exec --contain --ipc --cleanenv '$A/exit_37.sif' /exit_37" >/dev/null 2>&1 || rc=$?
     if [ "$rc" != 37 ]; then
       echo "WARNING: Apptainer cannot run a container here (exit $rc), so container steps"
-      echo "         will fail. Check: sudo -u studio-annex apptainer exec $D/apptainer/exit_37.sif /exit_37"
+      echo "         will fail. Check: sudo -u studio-annex apptainer exec $A/exit_37.sif /exit_37"
     fi
   fi
 else

@@ -184,7 +184,9 @@ a batch job does not, each found on a real Jetstream2 or FABRIC VM:
   apptainer or singularity executable" (#707; the quickstart has no
   container, which is why the first test passed). When the VM has no
   Apptainer of its own, `vm-join.sh` unpacks that copy into
-  `/var/lib/studio-annex/apptainer`, links it to `/usr/bin/apptainer`, and
+  `/opt/studio-annex/apptainer`, owned by root (`studio-annex` owns
+  everything under `/var/lib/studio-annex`, and an administrator may run
+  `apptainer` as root), links it to `/usr/bin/apptainer`, and
   checks that the `studio-annex` user can run a container with it. Nothing
   is installed from a package repository: the only download is HTCondor's
   tarball, as for a cluster.
