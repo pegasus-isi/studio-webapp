@@ -187,7 +187,7 @@ def test_tool_errors_are_strings_not_raises(monkeypatch):
 
 def test_tools_are_registered_with_chat():
     """The Pegasus tools reach both provider formats and stay off the shell
-    approval gate (they're read-only)."""
+    shell gate; the one that writes is gated separately (WRITE_TOOLS)."""
     import routers.chat as chat
 
     openai_names = {t["function"]["name"] for t in chat.TOOL_DEFINITIONS}
