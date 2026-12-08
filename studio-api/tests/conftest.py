@@ -18,6 +18,20 @@ from fastapi.testclient import TestClient
 # scan instant. Individual tests may still monkeypatch SCAN_ROOT on top.
 os.environ.setdefault("STUDIO_SCAN_DIR", tempfile.mkdtemp())
 
+# The same hazard for everything else read from $HOME, and also at import:
+# workflow_scanner.WORKFLOWS_DIR (the projects list), site_config's
+# ~/.studio/site-catalogs (whether Studio's own pool is offered), the DB and
+# tool configs. The `client` fixture repoints HOME per test, but only after
+# the first import froze the module constants, so on a machine whose real home
+# has ~/workflows or ~/.studio the suite read them: the dashboard counted the
+# user's three projects and the execution sites offered an extra condorpool
+# (#688). On a laptop and in CI those directories do not exist, which is why
+# it passed there. Set unconditionally: the suite must never see the real
+# home, wherever it runs. The image's catalog path is pointed away for the
+# same reason, since a Studio container has one.
+os.environ["HOME"] = tempfile.mkdtemp()
+os.environ["STUDIO_SITE_REPO_IMAGE"] = os.path.join(os.environ["HOME"], "no-image-catalogs")
+
 
 def pytest_configure(config):
     # A background subprocess that outlives its test's event loop is reported
@@ -41,6 +55,25 @@ def _no_schedd_nudge(request, monkeypatch):
     import services.schedd as sd
 
     monkeypatch.setattr(sd, "nudge", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_submit_host(request, monkeypatch):
+    """No local-universe job on whatever schedd the machine has (#688).
+
+    remote_exec.available() is true wherever condor_submit and condor_wait
+    are on PATH. On a host with a live schedd, a test that reached
+    annex._on_access_point() or run_flow's planning submitted a real job
+    (`htcondor annex shutdown alice`), which failed; on one with the binaries
+    but no schedd it waited out a timeout before falling back to the test's
+    own fake. Tests that exercise remote execution set it back to True and
+    fake run_on_submit_host themselves; test_remote_exec owns the module.
+    """
+    if request.node.module.__name__.endswith("test_remote_exec"):
+        return
+    from services import remote_exec
+
+    monkeypatch.setattr(remote_exec, "available", lambda: False)
 
 
 @pytest.fixture(autouse=True)
