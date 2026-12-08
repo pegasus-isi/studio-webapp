@@ -57,6 +57,35 @@ def test_summarize_ignores_dynamic_slots_and_is_case_insensitive():
     assert s["nodes"] == 1 and s["total_cpus"] == 8
 
 
+def test_summarize_lists_each_node():
+    """The node list behind the card's totals (#713): one entry per node, from
+    its partitionable slot, as condor_status -json writes the attributes."""
+    vm = {
+        **_slot("r1", cpus=4, busy=(1,)),
+        "Machine": "82472384-1d13-47e9-99a2-6da040717b19-node1.novalocal",
+        "OpSysAndVer": "Rocky9", "Arch": "X86_64",
+        "TotalSlotMemory": 7681, "ChildMemory": [1024],
+        "TotalSlotDisk": 33488884.0, "Disk": 28246004,
+        "HasSingularity": True, "NumDynamicSlots": 1,
+        "MyAddress": "<23.134.233.66:40529?CCBID=x&addrs=23.134.233.66-40529+[2001-400--1]-40529&noUDP>",
+    }
+    old = {**_slot("gone", cpus=2, busy=()), "Machine": "studio", "Disk": 4_000_000,
+           "TotalSlotDisk": 4_000_000, "HasSingularity": False}
+    dyn = {"Name": "slot1_1@node1", "PartitionableSlot": False, "hpc_annex_request_id": "r1"}
+    s = annex.summarize("alice", [_request("r1")], [vm, old, dyn], [])
+    nodes = {n["name"]: n for n in s["node_list"]}
+    assert list(nodes) == sorted(nodes) and len(nodes) == 2
+    n1 = nodes["82472384-1d13-47e9-99a2-6da040717b19-node1.novalocal"]
+    assert n1["os"] == "Rocky9" and n1["address"] == "23.134.233.66"
+    assert (n1["cpus"], n1["busy_cpus"], n1["steps"]) == (4, 1, 1)
+    assert (n1["memory_mb"], n1["busy_memory_mb"]) == (7681, 1024)
+    assert (n1["disk_mb"], n1["free_disk_mb"]) == (32703, 27583)
+    assert n1["apptainer"] is True and n1["untracked"] is False
+    assert n1["started_at"] == 1000 and n1["retires_at"] == 5000
+    st = nodes["studio"]
+    assert st["untracked"] is True and st["apptainer"] is False and st["disk_mb"] == 3906
+
+
 def test_get_status_not_enabled(monkeypatch):
     annex._cache["data"] = None
     monkeypatch.setattr(annex, "_config", {"enabled": "", "collector": ""})

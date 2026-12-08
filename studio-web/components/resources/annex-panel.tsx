@@ -52,6 +52,7 @@ import {
   type NodeType,
 } from "@/lib/annex-presets";
 import { CARD, FIELD, HINT, LABEL, StatusCard, type Tone } from "@/components/resources/status-card";
+import { AnnexNodes } from "@/components/resources/annex-nodes";
 import { cn, formatDuration } from "@/lib/utils";
 import { HelpPopover } from "@/components/ui/help-popover";
 
@@ -355,6 +356,7 @@ export function AnnexPanel({ annex }: { annex: AnnexStatus }) {
             : undefined
         }
       >
+        <AnnexNodes nodes={annex.node_list} />
         {close.isError && (
           <p className="mt-2 text-xs text-red-600 dark:text-rose-400">
             Couldn&apos;t close the requests: {(close.error as Error).message}
