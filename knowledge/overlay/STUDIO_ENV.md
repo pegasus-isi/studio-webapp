@@ -346,8 +346,11 @@ In the Studio chat, use the change history tools:
 2. `preview_project_restore` with that version's `rev`, and tell the user what
    will change. Files end up as they were right after that version, so to undo
    a change, pass the version before it.
-3. `restore_project_version` with the same arguments, only once the user wants
-   it. They are asked to approve it. Pass `paths` to restore some files only.
+3. `restore_project_version` with the same arguments, once the user wants it.
+   Studio shows them an approval card before it runs, and that card is their
+   confirmation: if they already asked for the restore, or said yes after the
+   preview, call it straight away. Do not preview the same version again or ask
+   again in chat. Pass `paths` to restore some files only.
 
 A restore never rewrites history: it is recorded as a new version, and what it
 overwrote stays in history, so it can be undone the same way.
