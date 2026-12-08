@@ -1,4 +1,9 @@
 import type { Config } from "tailwindcss";
+// An import, not require(): Node 22.18+ loads a .ts config natively, and
+// Tailwind tries that before its own loader. Native loading runs this file as
+// an ES module, where `require` is undefined, and the dev server crashed with
+// "ReferenceError: require is not defined". An import works in both modes.
+import typography from "@tailwindcss/typography";
 
 const config: Config = {
   darkMode: "class",
@@ -48,7 +53,7 @@ const config: Config = {
       },
     },
   },
-  plugins: [require("@tailwindcss/typography")],
+  plugins: [typography],
 };
 
 export default config;
