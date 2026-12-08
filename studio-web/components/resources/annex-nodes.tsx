@@ -54,16 +54,25 @@ function doing(n: AnnexNode): string {
   return `Running ${plural(n.steps, "step")}`;
 }
 
-function sizes(n: AnnexNode): string {
-  // While it works, how much of it is busy; idle, just how big it is.
-  const parts = [n.steps > 0 ? `${n.busy_cpus} of ${n.cpus} processors busy` : plural(n.cpus, "processor")];
-  if (n.gpus > 0) parts.push(n.steps > 0 ? `${n.busy_gpus} of ${n.gpus} GPUs busy` : plural(n.gpus, "GPU"));
-  parts.push(`${gb(n.memory_mb)} memory`);
-  // Free disk only says something while steps hold some of it.
-  parts.push(
-    n.steps > 0 ? `${gb(n.disk_mb)} disk (${gb(n.free_disk_mb)} free)` : `${gb(n.disk_mb)} disk`
-  );
+/** How big the node is, for the collapsed line. */
+function size(n: AnnexNode): string {
+  const parts = [plural(n.cpus, "processor")];
+  if (n.gpus > 0) parts.push(plural(n.gpus, "GPU"));
+  parts.push(`${gb(n.memory_mb)} memory`, `${gb(n.disk_mb)} disk`);
   return parts.join(", ");
+}
+
+/** What its running steps hold, when it has any: all "in use", the same
+ *  sense as the card's figures (#719: they mixed busy, used and free). */
+function inUse(n: AnnexNode): string | null {
+  if (n.steps <= 0) return null;
+  const parts = [`${n.busy_cpus} of ${n.cpus} processors`];
+  if (n.gpus > 0) parts.push(`${n.busy_gpus} of ${n.gpus} GPUs`);
+  parts.push(
+    `${gb(n.busy_memory_mb)} of ${gb(n.memory_mb)} memory`,
+    `${gb(Math.max(0, n.disk_mb - n.free_disk_mb))} of ${gb(n.disk_mb)} disk`
+  );
+  return `In use now: ${parts.join(", ")}.`;
 }
 
 function notes(n: AnnexNode): { text: string; warn: boolean }[] {
@@ -98,11 +107,12 @@ function notes(n: AnnexNode): { text: string; warn: boolean }[] {
 
 /** The exact identity, for matching a node to the provider's dashboard. */
 function details(n: AnnexNode): [string, string][] {
-  const system = [n.os, n.arch?.toLowerCase()].filter(Boolean).join(" ");
+  const system = [n.os, n.arch?.toLowerCase()].filter(Boolean).join(", ");
   return [
     ["Host name", n.name],
     ...(n.address ? ([["Address", n.address]] as [string, string][]) : []),
-    ...(system ? ([["System (as HTCondor reports it)", system]] as [string, string][]) : []),
+    // As HTCondor reports it: every EL9 (AlmaLinux too) reads "Rocky9".
+    ...(system ? ([["System", system]] as [string, string][]) : []),
   ];
 }
 
@@ -127,9 +137,11 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
                   aria-hidden="true"
                   className="shrink-0 text-fgsubtle transition-transform group-open:rotate-90"
                 />
-                <span className="w-32 shrink-0 truncate font-medium text-fg">{shortName(n.name)}</span>
+                <span className="w-24 shrink-0 truncate font-medium text-fg">{shortName(n.name)}</span>
                 <span className="min-w-0 truncate text-fgmuted">
                   <span className={n.steps > 0 ? "font-medium text-fg" : undefined}>{doing(n)}</span>
+                  {" · "}
+                  {size(n)}
                   {up && ` · up ${up}`}
                 </span>
                 {warnings > 0 && (
@@ -140,7 +152,7 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
                 )}
               </summary>
               <div className="pb-2 pl-[22px]">
-                <p className="text-fgmuted">{sizes(n)}</p>
+                {inUse(n) && <p className="text-fgmuted">{inUse(n)}</p>}
                 {ns.map((x) => (
                   <p
                     key={x.text}

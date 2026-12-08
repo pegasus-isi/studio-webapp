@@ -74,10 +74,11 @@ always use `htcondor annex create $USER`; any other name is never matched.
 
 ## Connecting your nodes (Resources → Bring Your Own Compute)
 
-The section shows your nodes' status (nodes, CPUs and GPUs busy and total,
-memory in use and disk free, requests waiting, up and done, your steps
-running and queued), then one line per node: its name, whether it is idle or
-running steps, and how long it has been up. Expanding a node shows its size,
+The section shows your nodes' status (processors, GPUs, memory and disk in
+use out of the total, and your steps running and queued; requests waiting,
+up and done appear only while one is waiting, held or closed), then one line
+per node: its name, whether it is idle or running steps, its size, and how
+long it has been up. Expanding a node shows its size,
 notes on why it may take no steps (under 5 GB of disk, no Apptainer, a closed
 setup file) and its exact host name and address; a node with a warning says
 so while collapsed (#713, #717). Below that is a
