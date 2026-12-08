@@ -18,7 +18,8 @@
  * *free* of the total; names carried OpenStack's ".novalocal"; and the OS
  * said "Rocky9" for an AlmaLinux VM, because HTCondor names every EL9 that
  * way. So each node is now one sentence of sizes, with what it is doing in
- * words, and the exact name, address and system are in the tooltip.
+ * words, and the exact name, address and system are under "Details", a
+ * <details> disclosure (a title tooltip reaches no keyboard or touch user).
  */
 
 import type { AnnexNode } from "@/lib/api/client";
@@ -92,10 +93,14 @@ function notes(n: AnnexNode): { text: string; warn: boolean }[] {
   return out;
 }
 
-function details(n: AnnexNode): string {
-  return [n.name, n.address, [n.os, n.arch?.toLowerCase()].filter(Boolean).join(" ")]
-    .filter(Boolean)
-    .join("\n");
+/** The exact identity, for matching a node to the provider's dashboard. */
+function details(n: AnnexNode): [string, string][] {
+  const system = [n.os, n.arch?.toLowerCase()].filter(Boolean).join(" ");
+  return [
+    ["Host name", n.name],
+    ...(n.address ? ([["Address", n.address]] as [string, string][]) : []),
+    ...(system ? ([["System (as HTCondor reports it)", system]] as [string, string][]) : []),
+  ];
 }
 
 export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
@@ -107,9 +112,7 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
         const up = n.started_at ? formatDuration(Math.max(0, now - n.started_at)) : null;
         return (
           <li key={n.name} className="py-2 sm:grid sm:grid-cols-[9rem_1fr] sm:gap-3">
-            <div className="truncate font-medium text-fg" title={details(n)}>
-              {shortName(n.name)}
-            </div>
+            <div className="truncate font-medium text-fg">{shortName(n.name)}</div>
             <div>
               <p className="text-fgmuted">
                 <span className={n.steps > 0 ? "font-medium text-fg" : undefined}>{doing(n)}</span>
@@ -125,6 +128,19 @@ export function AnnexNodes({ nodes }: { nodes?: AnnexNode[] }) {
                   {x.text}
                 </p>
               ))}
+              {/* A disclosure, not a title tooltip: a tooltip never reaches
+                  keyboard or touch users. */}
+              <details className="mt-0.5">
+                <summary className="cursor-pointer text-fgsubtle hover:text-fg">Details</summary>
+                <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-fgmuted">
+                  {details(n).map(([k, v]) => (
+                    <div key={k} className="contents">
+                      <dt className="text-fgsubtle">{k}</dt>
+                      <dd className="break-all font-mono">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </details>
             </div>
           </li>
         );
