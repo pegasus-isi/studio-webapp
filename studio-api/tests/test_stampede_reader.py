@@ -231,6 +231,35 @@ def test_job_details_include_the_host_a_job_ran_on(tmp_path):
     assert details["cleanup_a"]["host"] is None
 
 
+def test_unknown_host_falls_back_to_the_pegasuslite_line(tmp_path):
+    """monitord stores "unknown" when kickstart found no reverse DNS for the
+    node, while PegasusLite's stderr line still names it (#709)."""
+    from services.stampede_reader import read_stampede_job_details
+
+    run_dir = str(tmp_path / "run0014")
+    _make_stampede_db(run_dir)
+    _add_hosts(run_dir, {101: "unknown"})
+    con = sqlite3.connect(os.path.join(run_dir, "csv_summary-0.stampede.db"))
+    # As monitord writes it: the job's stderr, URL-encoded.
+    con.execute(
+        "UPDATE job_instance SET stderr_text=? WHERE job_instance_id=101",
+        ("2026-12-08 16:44:24: Executing on host 8247-node1.novalocal IP=10.30.6.155"
+         "%0A%0A########################[Pegasus Lite] Setting up workdir",),
+    )
+    con.commit()
+    con.close()
+    assert read_stampede_job_details(run_dir)["summarize_csv_x"]["host"] == "8247-node1.novalocal"
+
+
+def test_unknown_host_without_a_pegasuslite_line_stays_unknown(tmp_path):
+    from services.stampede_reader import read_stampede_job_details
+
+    run_dir = str(tmp_path / "run0015")
+    _make_stampede_db(run_dir)
+    _add_hosts(run_dir, {101: "unknown"})
+    assert read_stampede_job_details(run_dir)["summarize_csv_x"]["host"] == "unknown"
+
+
 def test_missing_host_table_leaves_the_other_details_intact(tmp_path):
     """Older and hand-built databases have no host table; the lookup must
     degrade to no host, not to no details."""
