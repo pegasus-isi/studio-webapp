@@ -1469,3 +1469,82 @@ export async function updateNotificationPrefs(muted: string[]) {
     body: JSON.stringify({ muted }),
   });
 }
+
+// --- Change history (automatic change tracking) ---
+//
+// Read side of studio-api's routers/history.py: every edit to a project under
+// ~/workflows is committed to a per-project shadow git repo, with who made it
+// (you, an AI tool, or nobody Studio can name) recorded alongside.
+
+export interface HistoryStatus {
+  /** False when STUDIO_CHANGE_TRACKING is off; the other fields are then empty. */
+  enabled: boolean;
+  running: boolean;
+  /** Project ids that have a history repo. */
+  projects: string[];
+}
+
+export type ChangeType = "create" | "modify" | "rename" | "delete";
+
+export interface FileChange {
+  id: number;
+  project_id: string;
+  commit_sha: string;
+  /** ISO-8601 UTC. */
+  ts: string;
+  change_type: ChangeType;
+  path: string;
+  /** Rename source; null otherwise. */
+  old_path: string | null;
+  /** "user" | "ai:<tool>" | "unknown". */
+  actor: string;
+  /** How the actor is known: explicit | hook | inferred | none. */
+  actor_source: string;
+  /** Chat turn / terminal session that made the change, when known. */
+  session_id: string | null;
+  /** Size after the change; null for a delete. */
+  bytes: number | null;
+}
+
+const historyPath = (projectId: string, rest = "") =>
+  `/history/${encodeURIComponent(projectId)}${rest}`;
+
+export async function getHistoryStatus() {
+  return request<HistoryStatus>("/history");
+}
+
+export async function listFileChanges(
+  projectId: string,
+  opts: { path?: string; actor?: string; limit?: number } = {}
+) {
+  const params = new URLSearchParams();
+  if (opts.path) params.set("path", opts.path);
+  if (opts.actor) params.set("actor", opts.actor);
+  params.set("limit", String(opts.limit ?? 300));
+  return request<{ changes: FileChange[] }>(
+    historyPath(projectId, `/changes?${params}`)
+  );
+}
+
+export async function getHistoryDiff(
+  projectId: string,
+  rev: string,
+  path?: string
+) {
+  const params = new URLSearchParams({ rev });
+  if (path) params.set("path", path);
+  return request<{ diff: string; truncated: boolean }>(
+    historyPath(projectId, `/diff?${params}`)
+  );
+}
+
+export async function restoreFileVersion(
+  projectId: string,
+  path: string,
+  rev: string
+) {
+  return request<{ restored: string; rev: string; bytes: number }>(
+    historyPath(projectId, "/restore"),
+    { method: "POST", body: JSON.stringify({ path, rev }) }
+  );
+}
