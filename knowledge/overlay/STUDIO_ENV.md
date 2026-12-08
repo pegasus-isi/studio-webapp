@@ -329,6 +329,29 @@ produced this, verbatim, in the chat window:
 
 which the user has to read as JSON and answer by guessing what it wanted.
 
+## Going back to an earlier version
+
+Studio records every change to a file under `~/workflows/<project>/`
+automatically, with who made it (the user, an AI assistant, or unknown), in
+its own git store at `~/.studio/history/<project>.git`. The project's own
+`.git`, if it has one, is separate and never touched; do not use `git
+checkout`, `git reset` or `git revert` in the project to answer "undo that" or
+"go back to how it was" — the user's edits may not be in that repo at all.
+
+In the Studio chat, use the change history tools:
+
+1. `list_project_history` to find the version the user means ("before your
+   last change", "this morning's version"). Each version shows who made it and
+   which files it touched.
+2. `preview_project_restore` with that version's `rev`, and tell the user what
+   will change. Files end up as they were right after that version, so to undo
+   a change, pass the version before it.
+3. `restore_project_version` with the same arguments, only once the user wants
+   it. They are asked to approve it. Pass `paths` to restore some files only.
+
+A restore never rewrites history: it is recorded as a new version, and what it
+overwrote stays in history, so it can be undone the same way.
+
 ## Conversation History
 
 Previous user messages and assistant replies are completed context for
