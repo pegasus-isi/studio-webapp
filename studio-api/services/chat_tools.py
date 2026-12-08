@@ -275,8 +275,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "Put a workflow project's files back the way they were at"
                 " an earlier version from list_project_history. Only when"
                 " the user asked to restore, undo or go back, and after"
-                " preview_project_restore. This writes files, so the user"
-                " is asked to approve it. Nothing is lost: the restore is"
+                " preview_project_restore of that rev in this conversation."
+                " Studio shows the user an approval card before it runs,"
+                " and that card is their confirmation: once they have asked"
+                " for the restore or said yes to it, call this directly; do"
+                " not preview the same rev again or ask again in chat."
+                " Nothing is lost: the restore is"
                 " recorded as a new version, and what it overwrote stays in"
                 " history, so it can be undone by restoring the version"
                 " just before it."
@@ -724,9 +728,15 @@ def _format_restore(plan: dict[str, Any], *, applied: bool) -> str:
     elif not any(f["action"] in ("restore", "recreate", "delete") for f in files):
         out["note"] = "Nothing to restore: these files already match that version."
     else:
+        # A weak model read "if they want it" as "ask", and on the user's
+        # "yes" previewed again and asked again, never restoring (seen
+        # 2026-12-08). The approval card is the confirmation; say so.
         out["note"] = (
-            "Preview only; nothing was changed. Tell the user what will"
-            " change, then call restore_project_version with the same"
-            " arguments if they want it."
+            "Preview only; nothing was changed. If the user has already"
+            " asked for this restore (\"undo that\", \"go back\", \"yes\","
+            " \"do it\"), call restore_project_version now with the same"
+            " arguments: Studio shows them an approval card first, and that"
+            " is their confirmation, so do not ask again in chat. Otherwise"
+            " tell them what will change and ask whether to restore."
         )
     return json.dumps(out, indent=1)
