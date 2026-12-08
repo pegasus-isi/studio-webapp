@@ -238,7 +238,6 @@ to bypass the proxy if the server is directly browser-reachable.
 | `STUDIO_SITE_STYLE` / `STUDIO_SITE_QUEUE` / `STUDIO_SITE_PROJECT` | _(unset)_ | **Legacy.** Prefill `--site-style`, `--queue` and `--project` for generators that still have them (the retired portable-sites template). Template generators take scheduler details from the site catalog instead: use `STUDIO_SITE_CATALOG` or Resources |
 | `STUDIO_ENABLE_PEGASUS_BOT` | `1` | Inject the PegasusAI Bot config (server + env user) into JupyterLab (`0` leaves the bundled extension inert / manual) |
 | `STUDIO_CHANGE_TRACKING` | `1` | Record every project file change with its author in `~/.studio/history` (`0` turns it off). See [Change tracking](#change-tracking) |
-| `STUDIO_RESEARCH_MODE` | `0` | `1` records a research event log (`~/.studio/research/events.db`). Needs `STUDY_PARTICIPANT_ID` per container. See [Research mode](#research-mode) |
 
 ### Change tracking
 
@@ -268,24 +267,6 @@ be undone the same way.
 
 Set `STUDIO_CHANGE_TRACKING=0` to turn it off. Design, attribution levels and
 limits: [SPEC.md § Change tracking](SPEC.md#change-tracking).
-
-### Research mode
-
-For studies of how students work with Studio and its AI tools.
-With `STUDIO_RESEARCH_MODE=1`, Studio keeps an append-only event log (file
-saves with a code snapshot each, chat turns and tool calls, workflow actions,
-notebook cell runs, PegasusAI Bot requests) with pseudonymous ids and redacted
-text, and exports it as a ProgSnap2-style dataset. Off by default; with it off
-nothing is written and file history behaves as above.
-
-```sh
-# in /opt/studio-api
-python3 -m services.research export --out ~/.studio/research/exports/run1 --include-provenance
-python3 -m services.research delete --participant self --reason request --yes
-```
-
-Design and data dictionary: [SPEC.md § Research data](SPEC.md#research-data).
-What is collected and how to delete it: [docs/research-data-inventory.md](docs/research-data-inventory.md).
 
 ### Workflow discovery
 

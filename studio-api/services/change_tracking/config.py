@@ -41,41 +41,9 @@ def _env_float(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
-def research_timing() -> bool:
-    """Research mode on and the event writer running
-    (services.research.events.active()).
-
-    Switches the tracker to per-save code states: a short quiet window, a
-    content snapshot at seal, no folding of queued batches, attribution
-    after a grace period, and the extra research ignore globs. With
-    research mode off the tracker keeps v1's behaviour exactly. Any
-    error → False (v1).
-    """
-    try:
-        from services.research import events
-
-        return bool(events.active())
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def quiet_s() -> float:
-    """Seal a project's batch after this long without a new event.
-
-    An explicit STUDIO_CHANGE_TRACKING_QUIET_S always wins; otherwise 1.5 s,
-    or the research quiet window (0.25 s) under research timing.
-    """
-    explicit = _env_float("STUDIO_CHANGE_TRACKING_QUIET_S", 0.0)
-    if explicit > 0:
-        return explicit
-    if research_timing():
-        try:
-            from services.research import config as research_config
-
-            return research_config.quiet_s()
-        except Exception:  # noqa: BLE001
-            pass
-    return 1.5
+    """Seal a project's batch after this long without a new event."""
+    return _env_float("STUDIO_CHANGE_TRACKING_QUIET_S", 1.5)
 
 
 def max_wait_s() -> float:
@@ -219,23 +187,11 @@ _GLOBS = (
     ".~*", "*.swp", "*~", ".DS_Store", ".#*", "4913",
 )
 
-#: Extra secret-file globs applied only under research timing (so research
-#: off stays byte-identical to v1). Not in EXCLUDE_LINES for the same
-#: reason: is_ignored() alone keeps them out of the staging pass.
-RESEARCH_GLOBS: tuple[str, ...] = (
-    "*.gpg", "*.asc", "*.ppk", "*.keytab", "client_secret*.json", "token.json",
-    "*secret*.json", "*secret*.yml", "*secret*.yaml", ".boto", "auth.json", "*.age",
-    "*.sops.*", ".vault-token",
-)
-
 _ANY_DIRS_SET = frozenset(_ANY_DIRS)
 _TOP_DIRS_SET = frozenset(_TOP_DIRS)
 # One compiled regex instead of a fnmatch loop: is_ignored runs in the watcher
 # thread for every event.
 _GLOB_RE = re.compile("|".join(f"(?:{fnmatch.translate(g)})" for g in _GLOBS))
-_RESEARCH_GLOB_RE = re.compile(
-    "|".join(f"(?:{fnmatch.translate(g)})" for g in RESEARCH_GLOBS)
-)
 
 
 def is_ignored(rel_posix: str) -> bool:
@@ -248,8 +204,6 @@ def is_ignored(rel_posix: str) -> bool:
     for part in parts:
         if part in _ANY_DIRS_SET or _GLOB_RE.match(part):
             return True
-    if any(_RESEARCH_GLOB_RE.match(part) for part in parts) and research_timing():
-        return True
     return False
 
 

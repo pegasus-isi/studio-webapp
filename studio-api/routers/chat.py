@@ -584,7 +584,6 @@ TOOL_DEFINITIONS = [
 from services import chat_tools as _chat_tools
 from services import chat_edit as _chat_edit
 from services import chat_verify as _chat_verify
-from services.research import sources as _research
 
 TOOL_DEFINITIONS += _chat_tools.TOOL_DEFINITIONS
 
@@ -1198,13 +1197,6 @@ async def _run_tool_gated(
             request_id=request_id,
             call_id=arguments.get("_call_id", ""),
         )
-    # Research record (no-op unless research mode and the chat source are
-    # both on). Record-only: nothing below depends on it.
-    research_call = _research.chat_tool_call(
-        name, arguments, request_id=request_id, gated=gated,
-        kind=kind if gated or name in _APPROVAL_REQUIRED_TOOLS else "tool",
-        root=WORKSPACE_ROOT,
-    )
     if gated:
         yield {"permission_request": {
             "id": arguments.get("_call_id", ""),
@@ -1215,7 +1207,6 @@ async def _run_tool_gated(
         decision = await chat_permissions.await_decision(
             request_id, arguments["_call_id"]
         )
-        _research.chat_approval(research_call, decision, kind)
         if decision != "approve":
             reason = (
                 "timed out waiting for approval"
@@ -1243,9 +1234,6 @@ async def _run_tool_gated(
     with _change_claim(name, public_args, request_id):
         raw = await _execute_tool(name, public_args, scope)
     outcome = raw if isinstance(raw, ToolOutcome) else ToolOutcome(text=raw)
-    _research.chat_tool_result(
-        research_call, outcome, arguments=public_args, root=WORKSPACE_ROOT
-    )
     hint = _workflow_lookup_hint(name, public_args, outcome.text)
     if hint:
         outcome.text = f"{outcome.text}\n\n{hint}"
@@ -1286,7 +1274,6 @@ def _change_claim(
                 actor_source="explicit",
                 session_id=request_id,
                 all_projects=True,
-                **_research.ledger_kwargs(),
             )
         if name not in _CHANGE_PATH_TOOLS:
             return nullcontext()
@@ -1307,7 +1294,6 @@ def _change_claim(
             actor="ai:pegasus-chat",
             actor_source="explicit",
             session_id=request_id,
-            **_research.ledger_kwargs(),
         )
     except Exception as e:  # noqa: BLE001
         log.warning("change_claim_failed", tool=name, error=str(e))
@@ -2420,14 +2406,6 @@ async def chat_stream(request: Request) -> StreamingResponse:
             # Bound the history fed to the model so long sessions don't 400.
             conv_messages = _trim_history(conv_messages)
 
-            # Research record of the turn (no-op unless research is on): sets
-            # the turn's ContextVar the tool hooks read, and logs the message.
-            _research.chat_turn_begin(
-                request_id=request_id, conversation_id=conversation_id,
-                agent_id=agent_id, provider=provider, model=model,
-                messages=messages, scope=scope,
-            )
-
             # Persist the new user turn (the last message) so history is complete
             # — previously only assistant text was saved. Store the raw text the
             # user typed, not the slash-expanded copy.
@@ -2626,12 +2604,6 @@ async def chat_stream(request: Request) -> StreamingResponse:
                             conversation_id=conversation_id,
                             request_id=request_id,
                         )
-                        _research.chat_assistant_reply(
-                            request_id=request_id, content=final_text,
-                            message_id=msg_id, tools_used=tools_used,
-                            tool_calls=tool_count, input_tokens=tot_in,
-                            output_tokens=tot_out, started=t0,
-                        )
                         # Expose the saved row id so the client can attach 👍/👎.
                         yield f"data: {json.dumps({'message_id': msg_id})}\n\n"
                     except Exception:
@@ -2780,12 +2752,6 @@ async def chat_stream(request: Request) -> StreamingResponse:
                     conversation_id=conversation_id,
                     request_id=request_id,
                 )
-                _research.chat_assistant_reply(
-                    request_id=request_id, content=limit_message,
-                    message_id=msg_id, tools_used=tools_used,
-                    tool_calls=tool_count, input_tokens=tot_in,
-                    output_tokens=tot_out, started=t0, limit_reached=True,
-                )
                 yield f"data: {json.dumps({'message_id': msg_id})}\n\n"
             except Exception:
                 pass
@@ -2822,7 +2788,6 @@ async def stop_chat(request: Request) -> dict:
         chat_permissions.deny_all_for(request_id)
         client = _active_clients.pop(request_id)
         await client.aclose()
-        _research.chat_stop(request_id, True)
         return {"status": "stopped", "request_id": request_id}
 
     # Stop-all only when explicitly requested. Previously an empty/unknown
@@ -2940,7 +2905,6 @@ async def chat_feedback(request: Request) -> dict:
     ok = await db.set_chat_feedback(message_id, stored)
     if not ok:
         raise HTTPException(status_code=404, detail="Unknown message_id")
-    _research.chat_feedback(row, message_id, value)
     if value in (1, -1) and row.get("request_id") and PEGASUS_BOT_SERVER_URL:
         asyncio.create_task(_forward_chat_feedback(  # fire-and-forget, never fails the local rating
             request_id=row["request_id"],

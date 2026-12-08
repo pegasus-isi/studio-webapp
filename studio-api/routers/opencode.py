@@ -144,10 +144,6 @@ def _begin_activity(method: str, path: str) -> object | None:
     """
     if method != "POST" or not path.lstrip("/").startswith("session/"):
         return None
-    # Research record: method and route only, like everything here.
-    from services.research import sources as _research
-
-    _research.opencode_activity(method, path)
     try:
         from services.change_tracking.ledger import OPENCODE_ACTOR, ledger
 

@@ -293,11 +293,6 @@ class NotificationEngine:
 
         # 1. Status transition.
         if status != prev.status:
-            from services.research import sources as _research
-
-            _research.workflow_status_change(
-                run_id, status, prev.status, failed, total
-            )
             severity = _SEVERITY_FOR_STATUS.get(status, "info")
             if status == "succeeded":
                 title = f"Workflow “{label}” completed"

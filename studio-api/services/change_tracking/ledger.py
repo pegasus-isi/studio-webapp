@@ -28,7 +28,7 @@ import threading
 import time
 from collections import deque
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import ContextManager, Iterable, Iterator
 
 import structlog
@@ -90,12 +90,6 @@ class Attribution:
     actor: str  # "user" | "ai:pegasus-chat" | "ai:pegasus-bot" | "ai:<tool>" | "unknown"
     actor_source: str  # explicit | hook | inferred | none
     session_id: str | None = None
-    # Research context, carried but never part of equality or the commit
-    # trailers: the chat conversation, the operation ("restore",
-    # "workflow:generate", ...) and its detail (a restore's source commit).
-    conversation_id: str | None = field(default=None, compare=False)
-    operation: str | None = field(default=None, compare=False)
-    detail: str | None = field(default=None, compare=False)
 
 
 UNKNOWN = Attribution("unknown", "none", None)
@@ -112,9 +106,6 @@ class _Claim:
     end: float | None  # None while a window is open
     pre: float
     seq: int
-    conversation_id: str | None = None
-    operation: str | None = None
-    detail: str | None = None
 
     @property
     def specific(self) -> bool:
@@ -220,9 +211,6 @@ class ClaimLedger:
         actor: str,
         actor_source: str = "explicit",
         session_id: str | None = None,
-        conversation_id: str | None = None,
-        operation: str | None = None,
-        detail: str | None = None,
     ) -> None:
         """Point claim at now on absolute ``paths`` (a directory covers its
         subtree). Valid for events in [now - PRE, now + POST]."""
@@ -238,8 +226,7 @@ class ClaimLedger:
             for pid, rel in scopes:
                 self._add_locked(
                     _Claim(pid, rel, actor, actor_source, session_id,
-                           now, now, pre, next(self._seq),
-                           conversation_id, operation, detail)
+                           now, now, pre, next(self._seq))
                 )
 
     @contextmanager
@@ -251,16 +238,11 @@ class ClaimLedger:
         actor_source: str = "explicit",
         session_id: str | None = None,
         all_projects: bool = False,
-        conversation_id: str | None = None,
-        operation: str | None = None,
-        detail: str | None = None,
     ) -> Iterator[None]:
         """Claim ``paths`` (or every project) for the duration of the block.
         Valid for events in [start - PRE, end + POST]."""
         opened = self._open(paths, actor=actor, actor_source=actor_source,
-                            session_id=session_id, all_projects=all_projects,
-                            conversation_id=conversation_id, operation=operation,
-                            detail=detail)
+                            session_id=session_id, all_projects=all_projects)
         try:
             yield
         finally:
@@ -274,9 +256,6 @@ class ClaimLedger:
         actor_source: str,
         session_id: str | None,
         all_projects: bool,
-        conversation_id: str | None = None,
-        operation: str | None = None,
-        detail: str | None = None,
     ) -> list[_Claim]:
         if not _enabled():
             return []
@@ -287,7 +266,7 @@ class ClaimLedger:
         pre = HOOK_PRE_S if actor_source == "hook" else PRE_S
         opened = [
             _Claim(pid, rel, actor, actor_source, session_id, now, None, pre,
-                   next(self._seq), conversation_id, operation, detail)
+                   next(self._seq))
             for pid, rel in scopes
         ]
         if opened:
@@ -305,21 +284,14 @@ class ClaimLedger:
             for c in opened:
                 c.end = now
 
-    def has_open_window(self, project_id: str, *, scoped_only: bool = False) -> bool:
+    def has_open_window(self, project_id: str) -> bool:
         """True while a window covering ``project_id`` is open — the worker
-        defers sealing that project's batch so a clone is one commit.
-
-        ``scoped_only``: ignore all-projects windows (run_command). Research
-        timing uses it, so a long AI command does not merge every save the
-        student makes meanwhile into one code state.
-        """
+        defers sealing that project's batch so a clone is one commit."""
         with self._lock:
             now = time.time()
-            claims = (self._buckets.get(project_id) or []) if scoped_only \
-                else self._candidates_locked(project_id)
             return any(
                 c.end is None and c.start + MAX_OPEN_S > now
-                for c in claims
+                for c in self._candidates_locked(project_id)
             )
 
     def match(
@@ -354,9 +326,7 @@ class ClaimLedger:
                     best = c
         if best is None:
             return None
-        return Attribution(best.actor, best.actor_source, best.session_id,
-                           conversation_id=best.conversation_id,
-                           operation=best.operation, detail=best.detail)
+        return Attribution(best.actor, best.actor_source, best.session_id)
 
     # --- activity (inference signals) --------------------------------------
     def record_activity(self, actor: str, ts: float | None = None) -> None:
@@ -579,9 +549,6 @@ def window_safely(paths: Iterable[str] | None = None, **kw) -> ContextManager[No
             actor_source=kw.pop("actor_source", "explicit"),
             session_id=kw.pop("session_id", None),
             all_projects=kw.pop("all_projects", False),
-            conversation_id=kw.pop("conversation_id", None),
-            operation=kw.pop("operation", None),
-            detail=kw.pop("detail", None),
         )
     except Exception as e:  # noqa: BLE001
         log.warning("change_claim_failed", error=str(e))
