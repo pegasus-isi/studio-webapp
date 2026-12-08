@@ -66,13 +66,7 @@ function formatWhen(ts: string): string {
   const sameDay = d.toDateString() === new Date().toDateString();
   return sameDay
     ? d.toLocaleTimeString([], { hour12: false })
-    : d.toLocaleString([], {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: false,
-      });
+    : `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}`;
 }
 
 function ActorChip({ actor }: { actor: string }) {
@@ -338,12 +332,12 @@ export default function HistoryPage() {
                       onClick={() => setSelectedId(c.id)}
                       aria-current={selected?.id === c.id ? "true" : undefined}
                       className={cn(
-                        "grid w-full grid-cols-[64px_60px_1fr_auto] items-center gap-2 px-3 py-2 text-left hover:bg-base",
+                        "grid w-full grid-cols-[84px_60px_1fr_auto] items-center gap-2 px-3 py-2 text-left hover:bg-base",
                         selected?.id === c.id &&
                           "bg-base shadow-[inset_3px_0_0] shadow-pegasus-600"
                       )}
                     >
-                      <span className="text-xs tabular-nums text-fgmuted">
+                      <span className="whitespace-nowrap text-xs tabular-nums text-fgmuted">
                         {formatWhen(c.ts)}
                       </span>
                       <span
@@ -436,6 +430,9 @@ export default function HistoryPage() {
                     </button>
                   </div>
                   <DiffView
+                    renamedFrom={
+                      selected.change_type === "rename" ? selected.old_path : null
+                    }
                     loading={diffQuery.isLoading}
                     error={diffQuery.error as Error | null}
                     lines={diffLines}
@@ -481,11 +478,13 @@ function EmptyState({ children }: { children: React.ReactNode }) {
 }
 
 function DiffView({
+  renamedFrom,
   loading,
   error,
   lines,
   truncated,
 }: {
+  renamedFrom: string | null;
   loading: boolean;
   error: Error | null;
   lines: ReturnType<typeof parseDiff>;
@@ -499,7 +498,9 @@ function DiffView({
   if (lines.length === 0)
     return (
       <p className="p-4 text-sm text-fgmuted">
-        No line changes (the file is empty, or only its name or mode changed).
+        {renamedFrom
+          ? `Renamed from ${renamedFrom}. The contents did not change.`
+          : "No line changes (the file is empty, or only its mode changed)."}
       </p>
     );
   return (
