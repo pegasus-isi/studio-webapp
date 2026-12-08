@@ -10,7 +10,6 @@
  * while it stays open; the chip itself costs nothing.
  */
 
-import { statusLabel } from "@/lib/vocabulary";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as api from "@/lib/api/client";
@@ -235,7 +234,7 @@ export function ChatContextChip() {
               >
                 <span className="truncate">{p.name}</span>
                 <span className="shrink-0 text-xs text-fgsubtle">
-                  {statusLabel(p.status)}
+                  {p.status}
                 </span>
               </button>
             ))
@@ -266,7 +265,7 @@ export function ChatContextChip() {
               >
                 <span className="truncate">{runLabel(r)}</span>
                 <span className="shrink-0 text-xs text-fgsubtle">
-                  {statusLabel(r.status)}
+                  {r.status}
                 </span>
               </button>
             ))

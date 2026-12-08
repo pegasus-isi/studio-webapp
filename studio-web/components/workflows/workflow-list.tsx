@@ -1,6 +1,5 @@
 "use client";
 
-import { statusLabel } from "@/lib/vocabulary";
 import type { WorkflowRun, WorkflowProject } from "@/lib/api/client";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
 import { usePanelStore } from "@/lib/stores/panel-store";
@@ -84,7 +83,7 @@ export function WorkflowList({ projects, workflows }: Props) {
                           statusColor(proj.status)
                         )}
                       >
-                        {statusLabel(proj.status)}
+                        {proj.status}
                       </span>
                     </div>
 
@@ -147,7 +146,7 @@ export function WorkflowList({ projects, workflows }: Props) {
                           statusColor(wf.status)
                         )}
                       >
-                        {statusLabel(wf.status)}
+                        {wf.status}
                       </span>
                     </div>
 
