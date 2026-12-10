@@ -38,6 +38,7 @@ from services.workflow_monitor import (
 from services.workflow_scanner import (
     discover_projects_async,
     discover_runs_async,
+    settle_removed,
 )
 from services.workflow_submitter import (
     run_planned_workflow,
@@ -1133,7 +1134,16 @@ async def run_graph_json(
     # discover_runs() entries carry no "status" (BE-8), so run.get("status")
     # was always None and the DAG viewer couldn't tell running from done.
     # Derive it from the joined node statuses instead.
-    graph["workflow_status"] = _derive_workflow_status(graph["nodes"])
+    status = _derive_workflow_status(graph["nodes"])
+    if status == "failed":
+        # The steps of a run the user removed end "unfinished", which rolls
+        # up to "failed"; DAGMan's own files say whether it was removed. Same
+        # settling as get_workflow_detail (#687), or the graph header read
+        # "(failed)" beside a "Removed" badge for the same run (#730).
+        status = await asyncio.get_running_loop().run_in_executor(
+            None, settle_removed, status, run["run_dir"]
+        )
+    graph["workflow_status"] = status
     return graph
 
 
