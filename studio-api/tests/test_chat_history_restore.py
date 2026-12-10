@@ -242,3 +242,20 @@ def test_tracking_off_is_an_error_not_a_crash(monkeypatch):
     monkeypatch.setenv("STUDIO_CHANGE_TRACKING", "0")
     out = asyncio.run(_call("list_project_history", {"project_id": "p"}))
     assert out == "Error: change tracking is disabled"
+
+
+@pytest.mark.parametrize(
+    "paths, expected",
+    [
+        (["./"], None),
+        (["."], None),
+        (["/"], None),
+        (["./", "a.py"], None),  # the whole project already covers a.py
+        (["./src/", " a.py "], ["src", "a.py"]),
+        (["  "], None),
+    ],
+)
+def test_restore_paths_normalizes_before_filtering(paths, expected):
+    """'./' means the whole project; it used to become '' and fail as
+    'Invalid path' instead of previewing a whole-project restore."""
+    assert chat_tools._restore_paths({"paths": paths}) == expected

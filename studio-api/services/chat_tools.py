@@ -594,8 +594,17 @@ def _restore_paths(arguments: dict[str, Any]) -> list[str] | None | str:
     if len(raw) > _MAX_RESTORE_PATHS:
         return f"Error: at most {_MAX_RESTORE_PATHS} paths per restore."
     # Tolerate the "./x" and "x/" spellings models produce; the router still
-    # refuses anything that is not a normalized relative path.
-    return [p.strip().removeprefix("./").rstrip("/") for p in raw if p.strip()] or None
+    # refuses anything that is not a normalized relative path. Normalize
+    # before filtering: "./", "." and "/" are how a model says "the whole
+    # project", and they would otherwise reach the router as "" or "." and
+    # come back as "Invalid path".
+    out: list[str] = []
+    for p in raw:
+        norm = p.strip().removeprefix("./").rstrip("/")
+        if norm in ("", "."):
+            return None  # the whole project covers every other path given
+        out.append(norm)
+    return out or None
 
 
 def _as_bool(value: Any) -> bool:
