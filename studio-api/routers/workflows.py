@@ -12,7 +12,7 @@ from typing import Literal
 import structlog
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from models import (
     WorkflowListResponse,
@@ -38,6 +38,7 @@ from services.workflow_monitor import (
 from services.workflow_scanner import (
     discover_projects_async,
     discover_runs_async,
+    settle_removed,
 )
 from services.workflow_submitter import (
     run_planned_workflow,
@@ -142,25 +143,38 @@ async def list_workflows() -> WorkflowListResponse:
         # poll (BE-1 bonus).
         detail = await get_workflow_detail(run_dir)
 
-        wf = WorkflowRunResponse(
-            run_id=run["run_id"],
-            run_name=run.get("run_name", ""),
-            name=run["name"],
-            run_dir=run_dir,
-            status=detail.get("status", "unknown"),
-            total_jobs=detail.get("total_jobs", 0),
-            completed_jobs=detail.get("completed_jobs", 0),
-            failed_jobs=detail.get("failed_jobs", 0),
-            running_jobs=detail.get("running_jobs", 0),
-            queued_jobs=detail.get("queued_jobs", 0),
-            unfinished_jobs=detail.get("unfinished_jobs", 0),
-            exec_site=detail.get("exec_site"),
-            created_at=run.get("timestamp") or "",
-            updated_at="",
-            submitted_by=run.get("submitted_by"),
-            agent=run.get("agent"),
-        )
-        workflows.append(wf)
+        # One run the model cannot describe must not take the whole list down
+        # with it: a status added to the scanner but not to WorkflowStatus did
+        # exactly that, and Analyses listed no runs at all for anyone with a
+        # removed run (#730). Leave that run out and say so in the log.
+        try:
+            wf = WorkflowRunResponse(
+                run_id=run["run_id"],
+                run_name=run.get("run_name", ""),
+                name=run["name"],
+                run_dir=run_dir,
+                status=detail.get("status", "unknown"),
+                total_jobs=detail.get("total_jobs", 0),
+                completed_jobs=detail.get("completed_jobs", 0),
+                failed_jobs=detail.get("failed_jobs", 0),
+                running_jobs=detail.get("running_jobs", 0),
+                queued_jobs=detail.get("queued_jobs", 0),
+                unfinished_jobs=detail.get("unfinished_jobs", 0),
+                exec_site=detail.get("exec_site"),
+                created_at=run.get("timestamp") or "",
+                updated_at="",
+                submitted_by=run.get("submitted_by"),
+                agent=run.get("agent"),
+            )
+        except ValidationError as exc:
+            log.warning(
+                "workflow_run_unlisted",
+                run_dir=run_dir,
+                status=detail.get("status"),
+                error=str(exc),
+            )
+        else:
+            workflows.append(wf)
 
         # Upsert into DB for persistence
         await db.upsert_workflow_run(
@@ -198,25 +212,35 @@ async def list_workflows() -> WorkflowListResponse:
 async def list_projects() -> WorkflowProjectListResponse:
     """List workflow projects from ~/work/workflows/."""
     raw = await discover_projects_async()
-    projects = [
-        WorkflowProjectResponse(
-            project_id=p["project_id"],
-            name=p["name"],
-            project_dir=p["project_dir"],
-            status=p["status"],
-            has_generator=p["has_generator"],
-            has_workflow_yml=p["has_workflow_yml"],
-            has_container_def=p["has_container_def"],
-            jupyter_path=jupyter_path(p["project_dir"]),
-            runs=[
-                WorkflowProjectRunResponse(
-                    **r, jupyter_path=jupyter_path(r["run_dir"])
-                )
-                for r in p["submitted_runs"]
-            ],
-        )
-        for p in raw
-    ]
+    projects: list[WorkflowProjectResponse] = []
+    for p in raw:
+        # Same guard as list_workflows: a project whose status the model does
+        # not know (its newest run was removed, #730) is logged and left out
+        # rather than failing the project list for every other project.
+        try:
+            projects.append(WorkflowProjectResponse(
+                project_id=p["project_id"],
+                name=p["name"],
+                project_dir=p["project_dir"],
+                status=p["status"],
+                has_generator=p["has_generator"],
+                has_workflow_yml=p["has_workflow_yml"],
+                has_container_def=p["has_container_def"],
+                jupyter_path=jupyter_path(p["project_dir"]),
+                runs=[
+                    WorkflowProjectRunResponse(
+                        **r, jupyter_path=jupyter_path(r["run_dir"])
+                    )
+                    for r in p["submitted_runs"]
+                ],
+            ))
+        except ValidationError as exc:
+            log.warning(
+                "workflow_project_unlisted",
+                project_dir=p.get("project_dir"),
+                status=p.get("status"),
+                error=str(exc),
+            )
     return WorkflowProjectListResponse(projects=projects)
 
 
@@ -1110,7 +1134,16 @@ async def run_graph_json(
     # discover_runs() entries carry no "status" (BE-8), so run.get("status")
     # was always None and the DAG viewer couldn't tell running from done.
     # Derive it from the joined node statuses instead.
-    graph["workflow_status"] = _derive_workflow_status(graph["nodes"])
+    status = _derive_workflow_status(graph["nodes"])
+    if status == "failed":
+        # The steps of a run the user removed end "unfinished", which rolls
+        # up to "failed"; DAGMan's own files say whether it was removed. Same
+        # settling as get_workflow_detail (#687), or the graph header read
+        # "(failed)" beside a "Removed" badge for the same run (#730).
+        status = await asyncio.get_running_loop().run_in_executor(
+            None, settle_removed, status, run["run_dir"]
+        )
+    graph["workflow_status"] = status
     return graph
 
 

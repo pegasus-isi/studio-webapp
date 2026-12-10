@@ -29,6 +29,11 @@ class WorkflowStatus(str, enum.Enum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    # Taken out of the queue by the user (#687), told apart from a failure by
+    # DAGMan's own files. Every status the scanner can return must be listed
+    # here and in ProjectStatus: a value missing from either fails the whole
+    # list response, not just the one run (#730).
+    REMOVED = "removed"
 
 
 class ProjectStatus(str, enum.Enum):
@@ -38,6 +43,9 @@ class ProjectStatus(str, enum.Enum):
     RUNNING = "running"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
+    # A project's status is its newest submitted run's outcome
+    # (workflow_scanner.project_status), so it can be "removed" too (#730).
+    REMOVED = "removed"
 
 
 class LLMProvider(str, enum.Enum):
