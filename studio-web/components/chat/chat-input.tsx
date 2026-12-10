@@ -111,26 +111,31 @@ export function ChatInput() {
     }
     let cancelled = false;
     const q = mentionQuery;
-    fetch(apiUrl(`/files/search?q=${encodeURIComponent(q)}`))
-      .then((r) => r.json())
-      .then((data: { path: string; type: string }[]) => {
-        if (cancelled) return;
-        if (q && data.length > 0) {
-          const fuse = new Fuse(data, { keys: ["path"], threshold: 0.4 });
-          const ranked = fuse.search(q).map((r) => r.item);
-          const seen = new Set(ranked.map((r) => r.path));
-          const rest = data.filter((d) => !seen.has(d.path));
-          setMentionResults([...ranked, ...rest].slice(0, 20));
-        } else {
-          setMentionResults(data.slice(0, 20));
-        }
-        setMentionIndex(0);
-      })
-      .catch(() => {
-        if (!cancelled) setMentionResults([]);
-      });
+    // Debounced: each search walks the project tree on the server, and one
+    // per keystroke queued walks faster than they finish.
+    const timer = setTimeout(() => {
+      fetch(apiUrl(`/files/search?q=${encodeURIComponent(q)}`))
+        .then((r) => r.json())
+        .then((data: { path: string; type: string }[]) => {
+          if (cancelled) return;
+          if (q && data.length > 0) {
+            const fuse = new Fuse(data, { keys: ["path"], threshold: 0.4 });
+            const ranked = fuse.search(q).map((r) => r.item);
+            const seen = new Set(ranked.map((r) => r.path));
+            const rest = data.filter((d) => !seen.has(d.path));
+            setMentionResults([...ranked, ...rest].slice(0, 20));
+          } else {
+            setMentionResults(data.slice(0, 20));
+          }
+          setMentionIndex(0);
+        })
+        .catch(() => {
+          if (!cancelled) setMentionResults([]);
+        });
+    }, 150);
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [mentionQuery]);
 
