@@ -494,8 +494,15 @@ class RestoreRequest(BaseModel):
     rev: str
 
 
-def _write_atomically(project_real: str, rel: str, content: bytes) -> None:
+def _write_atomically(
+    project_real: str, rel: str, content: bytes, *, executable: bool | None = None
+) -> None:
     """Replace project_real/rel with content via a temp file + os.replace.
+
+    ``executable`` is the blob's git mode (100755 vs 100644) — the only
+    permission git records. The other bits come from the file being
+    replaced, or 0644 for one being recreated; the execute bits are then
+    set (where readable) or cleared to match, so a restored script runs.
 
     Runs in a worker thread. Re-checks the no-symlink invariant after creating
     parent directories, and opens the temp file O_EXCL|O_NOFOLLOW, so a symlink
@@ -516,6 +523,10 @@ def _write_atomically(project_real: str, rel: str, content: bytes) -> None:
     mode = 0o644
     with contextlib.suppress(FileNotFoundError):
         mode = os.stat(target, follow_symlinks=False).st_mode & 0o7777
+    if executable is True:
+        mode |= (mode & 0o444) >> 2
+    elif executable is False:
+        mode &= ~0o111
 
     tmp = os.path.join(parent, f".studio-restore-{secrets.token_hex(8)}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -627,7 +638,10 @@ async def restore_path(
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
         try:
-            await asyncio.to_thread(_write_atomically, project_real, rel, content)
+            await asyncio.to_thread(
+                _write_atomically, project_real, rel, content,
+                executable=(mode == "100755"),
+            )
         except IsADirectoryError:
             raise HTTPException(status_code=409, detail="A directory exists at that path")
         except PermissionError:
