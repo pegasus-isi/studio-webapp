@@ -7,7 +7,6 @@ import {
   parseDiff,
   pickFileSection,
   sourceLabel,
-  versionBeforeDelete,
 } from "./history";
 
 describe("actors", () => {
@@ -139,30 +138,5 @@ describe("pickFileSection", () => {
 
   it("returns everything when no section matches", () => {
     expect(pickFileSection(commit, "other.py")).toBe(commit);
-  });
-});
-
-describe("versionBeforeDelete", () => {
-  const rows = [
-    { id: 5, path: "a.py", change_type: "delete", commit_sha: "e5" },
-    { id: 4, path: "b.py", change_type: "modify", commit_sha: "d4" },
-    { id: 3, path: "a.py", change_type: "rename", commit_sha: "c3" },
-    { id: 2, path: "a.py", change_type: "delete", commit_sha: "b2" },
-    { id: 1, path: "a.py", change_type: "create", commit_sha: "a1" },
-  ];
-
-  it("finds the newest older version of the same path", () => {
-    expect(versionBeforeDelete(rows, rows[0])).toBe("c3");
-    expect(versionBeforeDelete(rows, rows[3])).toBe("a1");
-  });
-
-  it("gives up when the path was deleted just before, or never seen", () => {
-    const twoDeletes = [
-      rows[0],
-      { id: 2, path: "a.py", change_type: "delete", commit_sha: "x" },
-    ];
-    expect(versionBeforeDelete(twoDeletes, rows[0])).toBeNull();
-    expect(versionBeforeDelete(rows.slice(0, 2), rows[0])).toBeNull();
-    expect(versionBeforeDelete(rows, { id: 99, path: "a.py" })).toBeNull();
   });
 });

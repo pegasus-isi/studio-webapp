@@ -152,27 +152,6 @@ export function pickFileSection(text: string, path: string): string {
   return hit ? hit.join("\n") : text;
 }
 
-/**
- * The commit holding the last version of a deleted file.
- *
- * A delete row's own commit no longer has the file, so "restore this version"
- * means nothing for it; what the user wants is the file as it was just before.
- * `changes` is newest first (the API's order) and must be unfiltered, or the
- * earlier version may have been filtered out of view.
- */
-export function versionBeforeDelete(
-  changes: { id: number; path: string; change_type: string; commit_sha: string }[],
-  deleted: { id: number; path: string }
-): string | null {
-  const at = changes.findIndex((c) => c.id === deleted.id);
-  if (at < 0) return null;
-  for (const c of changes.slice(at + 1)) {
-    if (c.path !== deleted.path) continue;
-    return c.change_type === "delete" ? null : c.commit_sha;
-  }
-  return null;
-}
-
 /** Added and removed line counts, for the "+12 −3" summary. */
 export function diffStat(lines: DiffLine[]): { added: number; removed: number } {
   let added = 0;

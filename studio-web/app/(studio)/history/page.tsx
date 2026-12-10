@@ -28,7 +28,6 @@ import {
   parseDiff,
   pickFileSection,
   sourceLabel,
-  versionBeforeDelete,
 } from "@/lib/history";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useActionToast } from "@/lib/hooks/use-action-toast";
@@ -93,7 +92,7 @@ export default function HistoryPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [toRestore, setToRestore] = useState<{
     change: FileChange;
-    rev: string;
+    before: boolean;
   } | null>(null);
   const [restoring, setRestoring] = useState(false);
 
@@ -171,18 +170,20 @@ export default function HistoryPage() {
   };
 
   // What "restore" means for the selected row: its own version, or for a
-  // delete the version just before it (the delete's commit has no file).
-  const restoreRev = selected
-    ? selected.change_type === "delete"
-      ? versionBeforeDelete(changes, selected)
-      : selected.commit_sha
-    : null;
+  // delete the version just before it (the delete's commit has no file). The
+  // server resolves "just before" from git, which has the file even when its
+  // only earlier version is the baseline or a row not loaded on this page.
 
   const doRestore = async () => {
     if (!toRestore || !project) return;
     setRestoring(true);
     const res = await runAction("Restore", () =>
-      api.restoreFileVersion(project, toRestore.change.path, toRestore.rev)
+      api.restoreFileVersion(
+        project,
+        toRestore.change.path,
+        toRestore.change.commit_sha,
+        toRestore.before
+      )
     );
     setRestoring(false);
     setToRestore(null);
@@ -412,16 +413,13 @@ export default function HistoryPage() {
                       </div>
                     </div>
                     <button
-                      disabled={!restoreRev}
                       onClick={() =>
-                        restoreRev &&
-                        setToRestore({ change: selected, rev: restoreRev })
+                        setToRestore({
+                          change: selected,
+                          before: selected.change_type === "delete",
+                        })
                       }
-                      title={
-                        restoreRev
-                          ? "Write this version of the file back to disk"
-                          : "No earlier version of this file is recorded"
-                      }
+                      title="Write this version of the file back to disk"
                       className="shrink-0 rounded-md bg-pegasus-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-pegasus-700 disabled:cursor-not-allowed disabled:opacity-40"
                     >
                       {selected.change_type === "delete"
