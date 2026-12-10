@@ -492,6 +492,11 @@ class RestoreRequest(BaseModel):
     # is the same 400 it is on the read endpoints rather than a 422.
     path: str
     rev: str
+    # Restore from the commit *before* `rev`. A delete row's own commit no
+    # longer has the file; its parent always does, even when the only earlier
+    # version is the baseline (never indexed as a change row) or a row the
+    # client has not paged in.
+    before: bool = False
 
 
 def _write_atomically(
@@ -825,6 +830,13 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     _require_repo(project_id)
     rel, _ = _resolve_path(project_id, req.path)
     sha = await _resolve(project_id, req.rev)
+    if req.before:
+        parent = await _store_call(
+            "resolve_rev", project_id, store.resolve_rev(project_id, f"{sha}^")
+        )
+        if not parent:
+            raise HTTPException(status_code=404, detail="No earlier version recorded")
+        sha = parent
     await _flush_before_restore(project_id)
     size = await restore_path(project_id, rel, sha)
     return {"restored": rel, "rev": sha, "bytes": size}

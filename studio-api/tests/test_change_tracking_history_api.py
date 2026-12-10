@@ -596,3 +596,43 @@ def test_restore_clears_executable_bit_git_did_not_record(env):
     r = env.client.post(f"/api/history/{PID}/restore", json={"path": "a.txt", "rev": GOOD_REV})
     assert r.status_code == 200, r.text
     assert os.stat(target).st_mode & 0o777 == 0o640
+
+
+def test_restore_before_uses_the_parent_commit(env, monkeypatch):
+    """Bringing back a deleted file restores from the delete's parent, which
+    has the file even when its only version is the un-indexed baseline."""
+    seen = []
+    real_resolve = store.resolve_rev
+
+    async def resolve_rev(pid, rev):
+        seen.append(rev)
+        if rev.endswith("^"):
+            return "b" * 40
+        return await real_resolve(pid, rev)
+
+    monkeypatch.setattr(store, "resolve_rev", resolve_rev)
+    env.rec.blobs["config.yml"] = b"k: v\n"
+    r = env.client.post(
+        f"/api/history/{PID}/restore",
+        json={"path": "config.yml", "rev": GOOD_REV, "before": True},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["rev"] == "b" * 40
+    assert seen[-1] == f"{FULL_SHA}^"
+    assert (env.project / "config.yml").read_bytes() == b"k: v\n"
+
+
+def test_restore_before_root_commit_is_404(env, monkeypatch):
+    real_resolve = store.resolve_rev
+
+    async def resolve_rev(pid, rev):
+        if rev.endswith("^"):
+            return None
+        return await real_resolve(pid, rev)
+
+    monkeypatch.setattr(store, "resolve_rev", resolve_rev)
+    r = env.client.post(
+        f"/api/history/{PID}/restore",
+        json={"path": "a.txt", "rev": GOOD_REV, "before": True},
+    )
+    assert r.status_code == 404
