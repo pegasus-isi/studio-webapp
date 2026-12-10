@@ -1,0 +1,12 @@
+{
+  "name": "studio-walk",
+  "private": true,
+  "description": "Daily walk through the Studio GUI against a published image",
+  "scripts": {
+    "walk": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1",
+    "@types/node": "^22"
+  }
+}
