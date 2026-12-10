@@ -573,6 +573,26 @@ def _restore_target(project_id: str, rel: str) -> tuple[str, str]:
     return project_real, target
 
 
+async def _flush_before_restore(project_id: str) -> None:
+    """Commit the project's pending edits, or refuse the restore with 503.
+
+    A restore overwrites files; it is undoable only because what it
+    overwrites is already in history. If the flush did not finish (tracker
+    not running, timed out behind other work, a commit pass failed or was
+    capped), the comparison could miss a fresh edit or the write could
+    destroy one that was never recorded — so stop rather than guess.
+    """
+    if not await tracker.flush(project_id, timeout=15.0):
+        log.warning("history_restore_refused_unflushed", project_id=project_id)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Change history has not caught up with the latest edits;"
+                " try the restore again in a moment"
+            ),
+        )
+
+
 async def restore_path(
     project_id: str, rel: str, sha: str, *,
     actor: str = "user", session_id: str | None = None,
@@ -704,8 +724,7 @@ async def plan_restore(
     sha = await _resolve(project_id, rev)
     prefixes = [_resolve_path(project_id, p)[0] for p in paths] if paths else None
 
-    with contextlib.suppress(Exception):
-        await tracker.flush(project_id, timeout=15.0)
+    await _flush_before_restore(project_id)
 
     commit = await _store_call(
         "commit_info", project_id, store.commit_info(project_id, sha)
@@ -792,6 +811,7 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     _require_repo(project_id)
     rel, _ = _resolve_path(project_id, req.path)
     sha = await _resolve(project_id, req.rev)
+    await _flush_before_restore(project_id)
     size = await restore_path(project_id, rel, sha)
     return {"restored": rel, "rev": sha, "bytes": size}
 

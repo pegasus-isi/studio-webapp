@@ -103,6 +103,15 @@ def env(tmp_path, monkeypatch):
     fake_ledger = FakeLedger()
     monkeypatch.setattr(ledger_mod, "ledger", fake_ledger)
 
+    # No tracker runs here; a restore needs its flush to report success.
+    e_flush = {"ok": True, "calls": 0}
+
+    async def flush(pid=None, timeout=30.0):
+        e_flush["calls"] += 1
+        return e_flush["ok"]
+
+    monkeypatch.setattr(history.tracker, "flush", flush)
+
     app = FastAPI()
     app.include_router(history.router)
 
@@ -114,6 +123,7 @@ def env(tmp_path, monkeypatch):
     e.project = project
     e.rec = rec
     e.ledger = fake_ledger
+    e.flush = e_flush
     e.client = TestClient(app)  # peer host "testclient": not loopback
     e.local = TestClient(app, client=("127.0.0.1", 50000))
     return e
@@ -551,3 +561,15 @@ def test_claim_route_not_captured_by_project_routes(env):
     # GET /claim must not be served as a project named "claim".
     r = env.client.get("/api/history/claim")
     assert r.status_code in (404, 405)
+
+
+def test_restore_refused_when_flush_incomplete(env):
+    """An unfinished flush means the file on disk may not be in history:
+    overwriting it then could lose an edit for good, so the restore stops."""
+    (env.project / "a.txt").write_text("current, never committed")
+    env.rec.blobs["a.txt"] = b"old"
+    env.flush["ok"] = False
+    r = env.client.post(f"/api/history/{PID}/restore", json={"path": "a.txt", "rev": GOOD_REV})
+    assert r.status_code == 503
+    assert env.flush["calls"] == 1
+    assert (env.project / "a.txt").read_text() == "current, never committed"
