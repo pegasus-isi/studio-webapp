@@ -303,6 +303,18 @@ class Database:
             except Exception as e:  # noqa: BLE001
                 if "duplicate column" not in str(e).lower():
                     raise
+        if "request_id" not in cols:
+            # Every INSERT and the feedback lookup name this column, so a
+            # pre-existing DB without it loses chat history silently and
+            # 500s on /chat/feedback.
+            try:
+                await self.db.execute(
+                    "ALTER TABLE chat_messages ADD COLUMN request_id TEXT"
+                )
+                log.info("db_migrated", change="chat_messages.request_id")
+            except Exception as e:  # noqa: BLE001
+                if "duplicate column" not in str(e).lower():
+                    raise
         # Create the index only now that `conversation_id` is guaranteed to
         # exist (whether from CREATE TABLE on a fresh DB or the ALTER above).
         await self.db.execute(

@@ -107,3 +107,45 @@ def test_set_chat_feedback(tmp_db):
     assert notuseful == -1
     assert cleared is None
     assert missing is False
+
+
+def test_migrate_adds_request_id_to_existing_table(tmp_db):
+    """A DB created before `request_id` existed must gain it on connect.
+
+    `CREATE TABLE IF NOT EXISTS` is a no-op on an existing table, so without
+    the `_migrate()` ALTER every insert fails and chat history is lost.
+    """
+    import os
+    import sqlite3
+
+    os.makedirs(os.path.dirname(tmp_db), exist_ok=True)
+    legacy = sqlite3.connect(tmp_db)
+    legacy.execute(
+        """CREATE TABLE chat_messages (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               conversation_id TEXT,
+               role TEXT NOT NULL,
+               content TEXT NOT NULL,
+               agent_id TEXT,
+               tool_calls TEXT,
+               created_at TEXT NOT NULL,
+               feedback INTEGER
+           )"""
+    )
+    legacy.commit()
+    legacy.close()
+
+    async def go():
+        db = Database(db_path=tmp_db)
+        await db.connect()
+        try:
+            msg_id = await db.add_chat_message(
+                "assistant", "hi", conversation_id="A", request_id="req-1"
+            )
+            return await db.get_chat_message(msg_id)
+        finally:
+            await db.close()
+
+    row = _run(go())
+    assert row is not None
+    assert row["request_id"] == "req-1"
