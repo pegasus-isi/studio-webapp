@@ -180,6 +180,12 @@ class ChangeTracker:
         self._low: deque[tuple[str, Any]] = deque()
         self._low_set: set[str] = set()
         self._busy = False
+        #: Projects the job now running touches, for a per-project flush.
+        self._current_pids: frozenset[str] = frozenset()
+        #: Projects whose latest commit pass failed or was cut short by the
+        #: byte cap: what is on disk is not all in history yet. `flush`
+        #: reports False for them.
+        self._incomplete: set[str] = set()
         self._preexisting: set[str] = set()
         self._tombstones: dict[str, float] = {}
         self._clean_index: set[str] = set()
@@ -339,19 +345,32 @@ class ChangeTracker:
             log.warning("change_tracking_rename_notify_failed", old=old_id, new=new_id,
                         exc_info=True)
 
-    async def flush(self, project_id: str | None = None, timeout: float = 30.0) -> None:
+    async def flush(self, project_id: str | None = None, timeout: float = 30.0) -> bool:
         """Commit everything now: seal pending batches (attributing them
-        now), run a full commit pass for the project(s), wait for the queue
-        to drain. Never raises."""
+        now), run a full commit pass for the project(s), wait for that work
+        to finish. Never raises.
+
+        Returns True only if the commit pass completed: False when tracking
+        is not running, the wait timed out, or a pass failed or was cut short
+        by the byte cap. A caller about
+        to overwrite files (a restore) must treat False as "the current state
+        may not be in history" and stop.
+
+        With a ``project_id`` it waits only for that project's jobs (and
+        whatever is queued ahead of them in the high-priority queue), not for
+        every other project's low-priority reconciles — after startup or a
+        safety sweep those can take longer than any sensible timeout.
+        """
         if not self._running or self._loop is None:
-            return
+            return False
         try:
             if asyncio.get_running_loop() is not self._loop:
                 fut = asyncio.run_coroutine_threadsafe(
                     self.flush(project_id, timeout), self._loop
                 )
-                await asyncio.wait_for(asyncio.wrap_future(fut), timeout + 1)
-                return
+                return bool(
+                    await asyncio.wait_for(asyncio.wrap_future(fut), timeout + 1)
+                )
             if project_id is not None:
                 pids = [project_id]
             else:
@@ -363,11 +382,20 @@ class ChangeTracker:
                 sealed = self._seal(pid, force=True)
                 if sealed is None:
                     self._push_high(("batch", _Sealed(pid, time.time(), force=True)))
-            await asyncio.wait_for(self._drained(high_only=False), timeout)
+            if project_id is not None:
+                await asyncio.wait_for(self._project_drained(project_id), timeout)
+            else:
+                await asyncio.wait_for(self._drained(high_only=False), timeout)
+            short = sorted(set(pids) & self._incomplete)
+            if short:
+                log.warning("change_tracking_flush_incomplete", project_ids=short)
+                return False
+            return True
         except asyncio.TimeoutError:
             log.warning("change_tracking_flush_timeout", project_id=project_id)
         except Exception:  # noqa: BLE001
             log.warning("change_tracking_flush_failed", project_id=project_id, exc_info=True)
+        return False
 
     async def wait_idle(self, timeout: float = 30.0) -> bool:
         """Wait until nothing is pending, queued or running. False on timeout."""
@@ -671,6 +699,40 @@ class ChangeTracker:
             return kind, payload
         return None
 
+    @staticmethod
+    def _job_pids(kind: str, payload: Any) -> frozenset[str]:
+        if kind == "batch":
+            return frozenset((payload.project_id,))
+        if kind == "reconcile":
+            return frozenset((payload,))
+        if kind == "move":
+            return frozenset(payload)
+        if kind == "purge":
+            return frozenset((payload[0],))
+        return frozenset()
+
+    async def _project_drained(self, pid: str) -> None:
+        """Until no job for ``pid`` is queued or running.
+
+        Other projects' low-priority reconciles are not waited for: after
+        startup or a safety sweep there is one per project, and a restore
+        should not sit behind all of them. This project's own reconcile (the
+        next share of a pass the byte cap cut short) is moved to the front
+        of the low queue instead, so it runs as soon as high work allows.
+        """
+        job = ("reconcile", pid)
+        while True:
+            if pid in self._low_set and self._low and self._low[0] != job:
+                self._low = deque([job, *(j for j in self._low if j != job)])
+            busy = (
+                pid in self._current_pids
+                or pid in self._low_set
+                or any(pid in self._job_pids(k, p) for k, p in self._high)
+            )
+            if not busy:
+                return
+            await asyncio.sleep(0.02)
+
     async def _drained(self, *, high_only: bool, pending: bool = False) -> None:
         while True:
             empty = not self._high and not self._busy
@@ -695,6 +757,7 @@ class ChangeTracker:
                 continue
             self._busy = True
             kind, payload = job
+            self._current_pids = self._job_pids(kind, payload)
             try:
                 if kind == "batch":
                     await self._commit_project(payload.project_id, payload)
@@ -712,6 +775,7 @@ class ChangeTracker:
                 log.warning("change_tracking_job_failed", kind=kind, exc_info=True)
             finally:
                 self._busy = False
+                self._current_pids = frozenset()
             # Let request handlers run between jobs on a busy tracker.
             await asyncio.sleep(0)
 
@@ -844,6 +908,7 @@ class ChangeTracker:
         per run, with counts) and queue the pass that takes the next share."""
         if not res.skipped_files:
             return
+        self._incomplete.add(pid)
         if pid not in self._capped_logged:
             self._capped_logged.add(pid)
             log.warning("change_tracking_project_bytes_capped", project_id=pid,
@@ -858,12 +923,14 @@ class ChangeTracker:
         if not config.valid_project_id(pid) or self._tombstoned(pid):
             return
         work = os.path.join(self._root, pid)
+        self._incomplete.discard(pid)
         try:
             await self._commit_project_inner(pid, work, sealed)
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
             self._clean_index.discard(pid)
+            self._incomplete.add(pid)
             log.warning("change_tracking_commit_failed", project_id=pid, error=str(e),
                         exc_info=not isinstance(e, store.GitError))
 
