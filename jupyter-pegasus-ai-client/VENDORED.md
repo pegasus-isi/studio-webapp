@@ -28,6 +28,10 @@ path, so both coexist.
   - `src/api.ts` — default `feedback_source: 'cell_button'` in
     `sendFeedbackRequest` so Likert votes are attributed without touching
     the vendored `feedback_widget.ts`.
+  - `pyproject.toml` — build requirement pinned to `hatchling>=1.19.0,<1.32.1`
+    (upstream: `>=1.19.0`). Added in `2b16c60`, whose message does not say
+    why; confirm the image still builds with a newer hatchling before
+    dropping the cap.
 
 ## Updating
 
