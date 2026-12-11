@@ -43,7 +43,7 @@ from typing import Any
 
 import structlog
 
-from . import config, store
+from . import change_log, config, store
 from .watcher import Hint, ProjectWatcher
 
 log = structlog.get_logger()
@@ -202,6 +202,8 @@ class ChangeTracker:
         self._carry: dict[str, _Sealed] = {}
         self._capped_logged: set[str] = set()
         self._symlink_warned: set[str] = set()
+        #: The research-database sender; None unless STUDIO_CHANGE_LOG_MONGO=1.
+        self._change_log: change_log.ChangeLog | None = None
 
     @property
     def running(self) -> bool:
@@ -210,6 +212,10 @@ class ChangeTracker:
     @property
     def polling(self) -> bool:
         return self._polling
+
+    @property
+    def change_log(self) -> change_log.ChangeLog | None:
+        return self._change_log
 
     # --- lifecycle ---------------------------------------------------------
 
@@ -251,6 +257,7 @@ class ChangeTracker:
             ]
             self._low.append(("rebuild", None))
             self._enqueue_reconcile_all()
+            await self._start_change_log(db)
             # Last: start() walks the whole tree to add inotify watches,
             # which on a big workspace takes long enough to hold up the
             # app's startup if awaited here.
@@ -264,6 +271,26 @@ class ChangeTracker:
         except Exception:  # noqa: BLE001 — never fail the app's startup
             log.warning("change_tracking_start_failed", exc_info=True)
             await self._teardown()
+
+    async def _start_change_log(self, db: Any) -> None:
+        """Start the research-database sender when its flag is set. Flag off
+        (the default): nothing is created, so nothing is ever sent."""
+        if not change_log.enabled():
+            return
+        try:
+            sender = change_log.ChangeLog()
+            await sender.start(db)
+            self._change_log = sender
+        except Exception:  # noqa: BLE001 — never costs the tracker itself
+            log.warning("change_log_start_failed", exc_info=True)
+
+    def _notify_change_log(self, pid: str) -> None:
+        if self._change_log is not None:
+            self._change_log.notify(pid)
+
+    async def _forget_change_log(self, pid: str) -> None:
+        if self._change_log is not None:
+            await self._change_log.forget(pid)
 
     def _start_watcher(self, watcher: ProjectWatcher) -> None:
         """Start the observer in a daemon thread; the result comes back to
@@ -313,6 +340,11 @@ class ChangeTracker:
 
     async def _teardown(self) -> None:
         self._running = False
+        sender, self._change_log = self._change_log, None
+        if sender is not None:
+            # Whatever it had not sent yet goes out from the cursor next start.
+            with contextlib.suppress(Exception):
+                await sender.stop()
         watcher, self._watcher = self._watcher, None
         if watcher is not None:
             # Also covers a start() still walking the tree: it sees the stop
@@ -442,6 +474,9 @@ class ChangeTracker:
         rows = 0
         if db is not None:
             rows = await db.delete_file_changes(pid)
+        # Purges are not sent; the records already sent stay. A new history
+        # under the same name starts its sends from its own first commit.
+        await self._forget_change_log(pid)
         log.info("change_tracking_purged", project_id=pid, repo=had_repo, rows=rows)
         return {"repo": had_repo, "rows": rows}
 
@@ -735,6 +770,12 @@ class ChangeTracker:
             moved = await store.move_repo(old, new)
             if moved and self._db is not None:
                 await self._db.rename_file_changes_project(old, new)
+            if moved:
+                # Resend the moved history under its new id; the server's
+                # upsert moves the records already there.
+                await self._forget_change_log(old)
+                await self._forget_change_log(new)
+                self._notify_change_log(new)
             log.info("change_tracking_project_renamed", old=old, new=new, moved=moved)
         except Exception:  # noqa: BLE001
             log.warning("change_tracking_rename_failed", old=old, new=new, exc_info=True)
@@ -1043,6 +1084,9 @@ class ChangeTracker:
             except Exception:  # noqa: BLE001 — rebuilt from git at next start
                 log.warning("change_tracking_index_write_failed", project_id=pid,
                             exc_info=True)
+        # After the commit, never in its way: the sender only learns the
+        # project has news, and reads the commits from git in its own task.
+        self._notify_change_log(pid)
         await self._maybe_gc(pid)
 
     async def _maybe_gc(self, pid: str) -> None:
