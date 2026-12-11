@@ -546,3 +546,44 @@ def test_attribute_uses_a_terminal_snapshot_when_given(ws, monkeypatch):
         L.Attribution("user", "inferred", "b1")
     later = [("bash", {"id": "b2", "type": "bash", "created": t + 60, "attached": 1})]
     assert L.attribute("proj", "a.py", t, terminals=later) == L.UNKNOWN
+
+
+@pytest.mark.parametrize("body,expected", [
+    ({"request_id": "bot-req-1", "source": "x"}, "bot-req-1"),
+    ({"source": "x"}, None),
+    ({"request_id": 7}, None),
+    ({"request_id": "r" * 201}, None),
+])
+def test_bot_search_keeps_the_request_id(client, monkeypatch, tracking_on, body, expected):
+    """The relayed toolbar request id is kept on the bot's activity, so a
+    notebook change credited to the bot joins to the bot server's record."""
+    import routers.pegasus_bot as pb
+
+    _mock(monkeypatch, pb, lambda req: httpx.Response(200, json={}))
+    assert client.post("/api/pegasus-bot/search", json=body).status_code == 200
+    span = L.ledger.match_activity(L.BOT_ACTOR, time.time())
+    assert span is not None and span.session_id == expected
+
+
+def test_bot_attribution_names_the_latest_request(ws):
+    t = ws.clock.t
+    L.ledger.record_bot_search(request_id="older")
+    ws.clock.t += 10
+    L.ledger.record_bot_search(request_id="newer")
+    att = L.attribute("proj", "analysis.ipynb", t + 11)
+    assert att == L.Attribution(L.BOT_ACTOR, "inferred", "newer")
+    # Not a notebook: the bot is not credited.
+    assert L.attribute("proj", "a.py", t + 11).actor == "unknown"
+
+
+def test_claims_carry_tool_call_and_restore_source(ws):
+    t = ws.clock.t
+    with L.ledger.window([_p(ws, "proj", "a.py")], actor="ai:pegasus-chat",
+                         session_id="turn-1", tool_call_id="call_9"):
+        pass
+    L.ledger.claim([_p(ws, "proj", "b.py")], actor="user",
+                   operation="restore", restore_source="f" * 40)
+    a = L.attribute("proj", "a.py", t)
+    b = L.attribute("proj", "b.py", t)
+    assert (a.session_id, a.tool_call_id, a.operation) == ("turn-1", "call_9", None)
+    assert (b.operation, b.restore_source, b.tool_call_id) == ("restore", "f" * 40, None)
