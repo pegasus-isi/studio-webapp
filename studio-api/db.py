@@ -223,6 +223,16 @@ CREATE INDEX IF NOT EXISTS idx_file_changes_actor
     ON file_changes (project_id, actor, ts);
 CREATE INDEX IF NOT EXISTS idx_file_changes_session
     ON file_changes (session_id);
+
+-- Change log to the research database (services/change_tracking/change_log.py,
+-- STUDIO_CHANGE_LOG_MONGO=1): per project, the last shadow-repo commit the
+-- Bot Server acknowledged. Everything after it is (re)sent on start and after
+-- a reconnect; the server upserts, so resending is harmless.
+CREATE TABLE IF NOT EXISTS change_log_cursor (
+    project_id      TEXT PRIMARY KEY,
+    commit_sha      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
 """
 
 
@@ -1096,3 +1106,28 @@ class Database:
         )
         await self.db.commit()
         return cursor.rowcount or 0
+
+    # --- Change log cursor (services/change_tracking/change_log.py) ---
+
+    async def get_change_log_cursor(self, project_id: str) -> str | None:
+        async with self.db.execute(
+            "SELECT commit_sha FROM change_log_cursor WHERE project_id = ?",
+            (project_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row["commit_sha"] if row else None
+
+    async def set_change_log_cursor(self, project_id: str, commit_sha: str) -> None:
+        await self.db.execute(
+            "INSERT INTO change_log_cursor (project_id, commit_sha, updated_at) "
+            "VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET "
+            "commit_sha = excluded.commit_sha, updated_at = excluded.updated_at",
+            (project_id, commit_sha, _now()),
+        )
+        await self.db.commit()
+
+    async def delete_change_log_cursor(self, project_id: str) -> None:
+        await self.db.execute(
+            "DELETE FROM change_log_cursor WHERE project_id = ?", (project_id,)
+        )
+        await self.db.commit()
