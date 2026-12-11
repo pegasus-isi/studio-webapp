@@ -238,6 +238,8 @@ to bypass the proxy if the server is directly browser-reachable.
 | `STUDIO_SITE_STYLE` / `STUDIO_SITE_QUEUE` / `STUDIO_SITE_PROJECT` | _(unset)_ | **Legacy.** Prefill `--site-style`, `--queue` and `--project` for generators that still have them (the retired portable-sites template). Template generators take scheduler details from the site catalog instead: use `STUDIO_SITE_CATALOG` or Resources |
 | `STUDIO_ENABLE_PEGASUS_BOT` | `1` | Inject the PegasusAI Bot config (server + env user) into JupyterLab (`0` leaves the bundled extension inert / manual) |
 | `STUDIO_CHANGE_TRACKING` | `1` | Record every project file change with its author in `~/.studio/history` (`0` turns it off). See [Change tracking](#change-tracking) |
+| `STUDIO_CHANGE_LOG_MONGO` | _(unset)_ | `1` also sends every recorded change (one record per file per commit, with a capped, secret-masked diff) to the PegasusAI Bot Server's `/file_changes`, which stores it in `research_db.file_changes`. Needs `STUDIO_CHANGE_LOG_TOKEN`. See [SPEC.md § Change log](SPEC.md#change-log-to-the-research-database) |
+| `STUDIO_CHANGE_LOG_TOKEN` | _(unset)_ | Shared secret sent as `X-File-Changes-Token`; must equal the Bot Server's `PEGASUSAI_FILE_CHANGES_TOKEN` |
 
 ### Change tracking
 

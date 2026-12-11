@@ -607,6 +607,46 @@ Three Pegasus tools in `services/chat_tools.py`, so both chat engines get them:
   assistants to use these tools, not `git checkout`/`reset` in the project, for
   "undo" requests.
 
+### Change log to the research database
+
+Off unless `STUDIO_CHANGE_LOG_MONGO=1`. When on, every change recorded above is
+also sent to the PegasusAI Bot Server (`PEGASUS_BOT_SERVER_URL`, POST
+`/file_changes`), which upserts it into `research_db.file_changes` beside its
+`chat` and `cellbutton` records. Studio has no MongoDB client and no MongoDB
+login: the Bot Server owns the write (`services/change_tracking/change_log.py`).
+
+- **Record:** one per file per commit — `project_id`, `commit_sha`, `ts` (ms,
+  UTC; whole seconds, from the commit date), `change_type`, `path`,
+  `old_path`, `actor`, `actor_source`, `bytes`, `user` (`JUPYTERHUB_USER`, the
+  value chat sends the Bot Server), `request_id`, `tool_call_id`, `operation`
+  + `restore_source_commit`, `diff` (+ `diff_truncated`, cap
+  `STUDIO_CHANGE_LOG_MAX_DIFF_BYTES`, 64 KiB), `redacted`, `schema_version`.
+- **Prompt join keys:** `request_id` is the chat turn's request id for
+  `ai:pegasus-chat` (the commit's `Studio-Session`) and the relayed toolbar
+  request's id for `ai:pegasus-bot`; `tool_call_id` is the chat tool call
+  (`Studio-Tool-Call` trailer). Each tool call and each restore is its own
+  commit; restores carry `Studio-Operation: restore` and
+  `Studio-Restore-Source: <sha>`.
+- **Secrets:** each diff is scanned before it is sent (`redact.py`: private
+  keys, AWS/GitHub/OpenAI/Anthropic/Slack/Google tokens, JWTs, bearer tokens,
+  `password=`-style assignments, credentials in URLs); matches become
+  `[REDACTED:<kind>]` and the record says `redacted: true`. Regex only — a
+  secret with no recognisable shape or name gets through.
+- **Delivery:** never on the request or commit path. A commit marks its
+  project dirty; one background task sends every commit after the project's
+  cursor (`change_log_cursor` in studio.db: the last commit the server
+  acknowledged), rebuilt from git, and moves the cursor on each 2xx. Failures
+  back off (1 s doubling to 300 s, jittered) and are retried from the cursor;
+  every project is swept on start and after the server comes back, so an
+  outage, a crash or a restart leaves no gap. The server upserts on
+  `(commit_sha, path)`, so resends never duplicate. Baselines, renames and
+  purges are not sent; a rename drops the cursor so the history is resent under
+  the new id and the upsert moves the records.
+- **Auth:** `STUDIO_CHANGE_LOG_TOKEN` is sent as `X-File-Changes-Token` and must
+  match the Bot Server's `PEGASUSAI_FILE_CHANGES_TOKEN`; the route is closed
+  without it. Without a token Studio still tries, is refused, and catches up
+  once one is set.
+
 ### Off switch
 
 `STUDIO_CHANGE_TRACKING=0` disables it entirely: no watcher, no git, claims
