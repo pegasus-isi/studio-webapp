@@ -15,6 +15,7 @@ configured upstream — this is not an open proxy.
 
 from __future__ import annotations
 
+import json
 import os
 
 import httpx
@@ -30,6 +31,23 @@ router = APIRouter(prefix="/api/pegasus-bot", tags=["pegasus-bot"])
 # sendFeedbackRequest -> /feedback.
 _ALLOWED = {"search", "feedback"}
 _TIMEOUT = 120.0
+# A request id longer than this is not one the extension made; not recorded.
+_MAX_REQUEST_ID = 200
+
+
+def _request_id(body: bytes) -> str | None:
+    """The ``request_id`` of a search payload, if it has a usable one.
+
+    The bot server stores the toolbar request under this id, so it is what
+    joins a notebook change credited to the bot to the bot's own record.
+    """
+    try:
+        value = json.loads(body).get("request_id")
+    except (ValueError, AttributeError):
+        return None
+    if isinstance(value, str) and 0 < len(value) <= _MAX_REQUEST_ID:
+        return value
+    return None
 
 
 def _upstream() -> str:
@@ -67,7 +85,7 @@ async def proxy(path: str, request: Request) -> Response:
         try:
             from services.change_tracking.ledger import ledger
 
-            ledger.record_bot_search()
+            ledger.record_bot_search(request_id=_request_id(body))
         except Exception as e:  # noqa: BLE001
             log.warning("change_claim_failed", source="pegasus_bot", error=str(e))
     return Response(
