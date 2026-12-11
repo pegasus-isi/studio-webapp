@@ -89,7 +89,15 @@ def _enabled() -> bool:
 class Attribution:
     actor: str  # "user" | "ai:pegasus-chat" | "ai:pegasus-bot" | "ai:<tool>" | "unknown"
     actor_source: str  # explicit | hook | inferred | none
+    #: The chat turn (request id) for ai:pegasus-chat, the toolbar request id
+    #: for ai:pegasus-bot, the terminal id for a terminal inference.
     session_id: str | None = None
+    #: The chat tool call that wrote the file (ai:pegasus-chat only).
+    tool_call_id: str | None = None
+    #: "restore" when the write put a file back from history.
+    operation: str | None = None
+    #: The commit a restore took its content from.
+    restore_source: str | None = None
 
 
 UNKNOWN = Attribution("unknown", "none", None)
@@ -106,6 +114,9 @@ class _Claim:
     end: float | None  # None while a window is open
     pre: float
     seq: int
+    tool_call_id: str | None = None
+    operation: str | None = None
+    restore_source: str | None = None
 
     @property
     def specific(self) -> bool:
@@ -136,6 +147,8 @@ class _Claim:
 class _Span:
     start: float
     end: float | None  # None while open
+    #: The request behind the activity (a bot toolbar request id), if known.
+    session_id: str | None = None
 
 
 def _norm_rel(rel: str) -> str:
@@ -211,6 +224,9 @@ class ClaimLedger:
         actor: str,
         actor_source: str = "explicit",
         session_id: str | None = None,
+        tool_call_id: str | None = None,
+        operation: str | None = None,
+        restore_source: str | None = None,
     ) -> None:
         """Point claim at now on absolute ``paths`` (a directory covers its
         subtree). Valid for events in [now - PRE, now + POST]."""
@@ -226,7 +242,8 @@ class ClaimLedger:
             for pid, rel in scopes:
                 self._add_locked(
                     _Claim(pid, rel, actor, actor_source, session_id,
-                           now, now, pre, next(self._seq))
+                           now, now, pre, next(self._seq),
+                           tool_call_id, operation, restore_source)
                 )
 
     @contextmanager
@@ -238,11 +255,16 @@ class ClaimLedger:
         actor_source: str = "explicit",
         session_id: str | None = None,
         all_projects: bool = False,
+        tool_call_id: str | None = None,
+        operation: str | None = None,
+        restore_source: str | None = None,
     ) -> Iterator[None]:
         """Claim ``paths`` (or every project) for the duration of the block.
         Valid for events in [start - PRE, end + POST]."""
         opened = self._open(paths, actor=actor, actor_source=actor_source,
-                            session_id=session_id, all_projects=all_projects)
+                            session_id=session_id, all_projects=all_projects,
+                            tool_call_id=tool_call_id, operation=operation,
+                            restore_source=restore_source)
         try:
             yield
         finally:
@@ -256,6 +278,9 @@ class ClaimLedger:
         actor_source: str,
         session_id: str | None,
         all_projects: bool,
+        tool_call_id: str | None = None,
+        operation: str | None = None,
+        restore_source: str | None = None,
     ) -> list[_Claim]:
         if not _enabled():
             return []
@@ -266,7 +291,7 @@ class ClaimLedger:
         pre = HOOK_PRE_S if actor_source == "hook" else PRE_S
         opened = [
             _Claim(pid, rel, actor, actor_source, session_id, now, None, pre,
-                   next(self._seq))
+                   next(self._seq), tool_call_id, operation, restore_source)
             for pid, rel in scopes
         ]
         if opened:
@@ -326,15 +351,19 @@ class ClaimLedger:
                     best = c
         if best is None:
             return None
-        return Attribution(best.actor, best.actor_source, best.session_id)
+        return Attribution(best.actor, best.actor_source, best.session_id,
+                           best.tool_call_id, best.operation, best.restore_source)
 
     # --- activity (inference signals) --------------------------------------
-    def record_activity(self, actor: str, ts: float | None = None) -> None:
-        """A point of activity for ``actor`` (a bot search, an OpenCode POST)."""
+    def record_activity(
+        self, actor: str, ts: float | None = None, session_id: str | None = None
+    ) -> None:
+        """A point of activity for ``actor`` (a bot search, an OpenCode POST);
+        ``session_id`` is the request behind it, if known."""
         if not _enabled():
             return
         t = time.time() if ts is None else ts
-        self._add_span(actor, _Span(t, t))
+        self._add_span(actor, _Span(t, t, session_id))
 
     def begin_activity(self, actor: str) -> object | None:
         """Open an activity span (a long OpenCode request); pass the returned
@@ -362,16 +391,27 @@ class ClaimLedger:
         self, actor: str, ts: float, window_s: float | None = None
     ) -> bool:
         """Was ``actor`` active in [ts - window_s, ts + PRE]?"""
+        return self.match_activity(actor, ts, window_s) is not None
+
+    def match_activity(
+        self, actor: str, ts: float, window_s: float | None = None
+    ) -> _Span | None:
+        """The latest-starting span of ``actor`` covering ``ts`` (see
+        recent_activity): the request most plausibly behind the change."""
         window = activity_window_s() if window_s is None else window_s
+        best: _Span | None = None
         with self._lock:
             for s in self._activity.get(actor, ()):
                 end = s.end if s.end is not None else s.start + MAX_ACTIVITY_OPEN_S
                 if s.start - PRE_S <= ts <= end + window:
-                    return True
-        return False
+                    if best is None or s.start >= best.start:
+                        best = s
+        return best
 
-    def record_bot_search(self, ts: float | None = None) -> None:
-        self.record_activity(BOT_ACTOR, ts)
+    def record_bot_search(
+        self, ts: float | None = None, request_id: str | None = None
+    ) -> None:
+        self.record_activity(BOT_ACTOR, ts, request_id)
 
     def recent_bot_search(self, ts: float, window_s: float | None = None) -> bool:
         return self.recent_activity(BOT_ACTOR, ts, window_s)
@@ -501,8 +541,12 @@ def attribute(
         hit = ledger.match(project_id, rel, ts, actor_source="explicit", specific=True)
         if hit:
             return hit
-        if rel.lower().endswith(".ipynb") and ledger.recent_bot_search(ts):
-            return Attribution(BOT_ACTOR, "inferred", None)
+        if rel.lower().endswith(".ipynb"):
+            span = ledger.match_activity(BOT_ACTOR, ts)
+            if span is not None:
+                # The latest toolbar request before the save: the one whose
+                # answer most plausibly became the cell being saved.
+                return Attribution(BOT_ACTOR, "inferred", span.session_id)
         hit = ledger.match(project_id, rel, ts, specific=True)
         if hit:
             return hit
@@ -549,6 +593,9 @@ def window_safely(paths: Iterable[str] | None = None, **kw) -> ContextManager[No
             actor_source=kw.pop("actor_source", "explicit"),
             session_id=kw.pop("session_id", None),
             all_projects=kw.pop("all_projects", False),
+            tool_call_id=kw.pop("tool_call_id", None),
+            operation=kw.pop("operation", None),
+            restore_source=kw.pop("restore_source", None),
         )
     except Exception as e:  # noqa: BLE001
         log.warning("change_claim_failed", error=str(e))
