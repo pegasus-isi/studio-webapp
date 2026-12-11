@@ -618,7 +618,9 @@ login: the Bot Server owns the write (`services/change_tracking/change_log.py`).
 - **Record:** one per file per commit — `project_id`, `commit_sha`, `ts` (ms,
   UTC; whole seconds, from the commit date), `change_type`, `path`,
   `old_path`, `actor`, `actor_source`, `bytes`, `user` (`JUPYTERHUB_USER`, the
-  value chat sends the Bot Server), `request_id`, `tool_call_id`, `operation`
+  value chat sends the Bot Server), `studio_user_id` (`JUPYTERHUB_USER`, else
+  `STUDIO_USER`, `USER` or the login name: the id Studio gives the cell-toolbar
+  client, so it joins `cellbutton` records where chat sends `unknown`), `request_id`, `tool_call_id`, `operation`
   + `restore_source_commit`, `diff` (+ `diff_truncated`, cap
   `STUDIO_CHANGE_LOG_MAX_DIFF_BYTES`, 64 KiB), `redacted`, `schema_version`.
 - **Prompt join keys:** `request_id` is the chat turn's request id for
