@@ -20,8 +20,9 @@ attributed at commit time from the file's mtime; claims outlive their window
 long enough for that to still match.
 
 A commit pass always asks git what changed (never trusts the hint list), and
-splits the result into one commit per (actor, actor_source, session) so the
-history never credits the AI with the user's edit or vice versa.
+splits the result into one commit per (actor, actor_source, session, tool
+call, restore) so the history never credits the AI with the user's edit or
+vice versa, and each chat tool call and each restore is its own commit.
 
 Every failure is logged and swallowed: change tracking is a recorder, and a
 broken recorder must never break a save.
@@ -77,9 +78,16 @@ class _Attr:
     actor: str = "unknown"
     actor_source: str = "none"
     session_id: str | None = None
+    tool_call_id: str | None = None
+    operation: str | None = None
+    restore_source: str | None = None
 
 
 _UNKNOWN = _Attr()
+
+#: (actor, actor_source, session_id, tool_call_id, operation, restore_source):
+#: one commit per distinct key.
+_GroupKey = tuple[str, str, "str | None", "str | None", "str | None", "str | None"]
 
 
 def _ledger():
@@ -967,11 +975,12 @@ class ChangeTracker:
         changes: list[store.Change],
         sealed: _Sealed | None,
         terminals: Any,
-    ) -> dict[tuple[str, str, str | None], list[tuple[store.Change, float]]]:
-        """Attribute each change and group by (actor, source, session).
-        Runs in a thread: an lstat and a ledger match per path."""
+    ) -> dict[_GroupKey, list[tuple[store.Change, float]]]:
+        """Attribute each change and group by (actor, source, session, tool
+        call, operation, restore source). Runs in a thread: an lstat and a
+        ledger match per path."""
         now = time.time()
-        groups: dict[tuple[str, str, str | None], list[tuple[store.Change, float]]] = {}
+        groups: dict[_GroupKey, list[tuple[store.Change, float]]] = {}
         for c in sorted(changes, key=lambda c: c.path):
             # A rename is attributed by its destination only: the source's
             # hint may be an earlier edit of the old name (events can lag a
@@ -994,6 +1003,9 @@ class ChangeTracker:
                 getattr(attr, "actor", "unknown") or "unknown",
                 getattr(attr, "actor_source", "none") or "none",
                 getattr(attr, "session_id", None),
+                getattr(attr, "tool_call_id", None),
+                getattr(attr, "operation", None),
+                getattr(attr, "restore_source", None),
             )
             groups.setdefault(key, []).append((c, ts))
         return groups
@@ -1013,15 +1025,16 @@ class ChangeTracker:
         sizes = await store.blob_sizes(pid, [c.dst_sha for c in changes if c.status != "D"])
         whole = len(ordered) == 1
         rows: list[dict[str, Any]] = []
-        for (actor, source, session), items in ordered:
+        for (actor, source, session, call, op, restored), items in ordered:
             group = [c for c, _ in items]
             ts = max(t for _, t in items)
             parent = await store.head(pid)
             tree = await store.tree_for(pid, group, whole_index=whole, work_tree=work)
-            msg = store.commit_message(pid, group, actor, source, session)
+            extra = {"tool_call_id": call, "operation": op, "restore_source": restored}
+            msg = store.commit_message(pid, group, actor, source, session, **extra)
             sha = await store.write_commit(pid, tree, parent, msg, actor, ts)
             rows.extend(store.change_rows(pid, sha, _iso(ts), group, actor, source,
-                                          session, sizes))
+                                          session, sizes, **extra))
             log.info("change_tracking_commit", project_id=pid, commit=sha[:12],
                      actor=actor, actor_source=source, files=len(group))
         if rows and self._db is not None:

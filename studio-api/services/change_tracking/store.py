@@ -88,6 +88,9 @@ _TRAILER_KEYS = {
     "Studio-Actor-Source": "actor_source",
     "Studio-Session": "session_id",
     "Studio-Baseline": "baseline",
+    "Studio-Tool-Call": "tool_call_id",
+    "Studio-Operation": "operation",
+    "Studio-Restore-Source": "restore_source",
 }
 
 _CHANGE_TYPES = {"A": "create", "M": "modify", "T": "modify", "D": "delete", "R": "rename"}
@@ -474,6 +477,9 @@ def _parse_log(out: bytes) -> list[dict[str, Any]]:
             "actor_source": "none",
             "session_id": None,
             "baseline": False,
+            "tool_call_id": None,
+            "operation": None,
+            "restore_source": None,
         }
         for line in trailers.splitlines():
             key, sep, value = line.partition(":")
@@ -483,8 +489,8 @@ def _parse_log(out: bytes) -> list[dict[str, Any]]:
             value = value.strip()
             if field == "baseline":
                 info["baseline"] = value == "1"
-            elif field == "session_id":
-                info["session_id"] = None if value in ("", "-") else value
+            elif field in ("session_id", "tool_call_id", "operation", "restore_source"):
+                info[field] = None if value in ("", "-") else value
             else:
                 info[field] = value
         changes, i = _parse_raw(tokens, i)
@@ -569,8 +575,14 @@ def change_rows(
     actor_source: str,
     session_id: str | None,
     sizes: dict[str, int],
+    *,
+    tool_call_id: str | None = None,
+    operation: str | None = None,
+    restore_source: str | None = None,
 ) -> list[dict[str, Any]]:
-    """file_changes rows for one commit."""
+    """file_changes rows for one commit. The last three keys are not columns
+    of the SQLite index (add_file_changes takes only its own columns); the
+    change log sends them."""
     return [
         {
             "project_id": project_id,
@@ -583,6 +595,9 @@ def change_rows(
             "actor_source": actor_source,
             "session_id": session_id,
             "bytes": None if c.status == "D" else sizes.get(c.dst_sha),
+            "tool_call_id": tool_call_id,
+            "operation": operation,
+            "restore_source": restore_source,
         }
         for c in changes
     ]
@@ -606,8 +621,47 @@ async def commit_rows(project_id: str) -> list[dict]:
         rows.extend(change_rows(
             project_id, info["sha"], info["ts"], info["_changes"],
             info["actor"], info["actor_source"], info["session_id"], sizes,
+            tool_call_id=info["tool_call_id"], operation=info["operation"],
+            restore_source=info["restore_source"],
         ))
     return rows
+
+
+async def commits_after(project_id: str, since: str | None) -> list[dict]:
+    """Oldest-first commits after ``since`` (all of them when None), in
+    ``log``'s shape plus ``rows`` (their change rows, as commit_rows builds
+    them). Baseline commits are included, flagged ``baseline``; the caller
+    decides. Raises GitError if ``since`` is not an ancestor of HEAD."""
+    if not await head(project_id):
+        return []
+    rng = f"{since}..HEAD" if since else "HEAD"
+    out = await git(project_id, "log", "--reverse", "-z", "--raw", "-M", "--no-abbrev",
+                    _LOG_FORMAT, rng)
+    commits = _parse_log(out)
+    sizes = await blob_sizes(
+        project_id, [c.dst_sha for info in commits for c in info["_changes"]]
+    )
+    for info in commits:
+        info["rows"] = change_rows(
+            project_id, info["sha"], info["ts"], info["_changes"],
+            info["actor"], info["actor_source"], info["session_id"], sizes,
+            tool_call_id=info["tool_call_id"], operation=info["operation"],
+            restore_source=info["restore_source"],
+        )
+    return commits
+
+
+async def is_ancestor(project_id: str, sha: str, of: str = "HEAD") -> bool:
+    """True if ``sha`` is a commit reachable from ``of``."""
+    if not sha or not all(ch in "0123456789abcdef" for ch in sha):
+        return False
+    try:
+        # Exit 1 = not an ancestor; 128 = not a commit here (a purged and
+        # recreated repo). Both mean "resend from the start".
+        await git(project_id, "merge-base", "--is-ancestor", sha, of)
+    except GitError:
+        return False
+    return True
 
 
 async def count_commits(project_id: str, *, include_baseline: bool = False) -> int:
@@ -661,6 +715,24 @@ async def diff_limited(
     out, truncated = await _git(project_id, tuple(args), stdin=None, check=True,
                                 work_tree=None, env=None, timeout=None, limit=limit)
     # A cut through a multi-byte character becomes one U+FFFD, not an error.
+    return out.decode("utf-8", "replace"), truncated
+
+
+async def file_diff(
+    project_id: str,
+    sha: str,
+    path: str,
+    old_path: str | None = None,
+    *,
+    max_bytes: int,
+) -> tuple[str, bool]:
+    """(patch, truncated): one file's change in commit ``sha`` against its
+    parent. A rename needs both names in the pathspec, or git sees an add."""
+    common = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"]
+    args = ["diff-tree", "-p", "--root", "--no-commit-id", *common, sha, "--"]
+    args += [old_path, path] if old_path else [path]
+    out, truncated = await _git(project_id, tuple(args), stdin=None, check=True,
+                                work_tree=None, env=None, timeout=None, limit=max_bytes)
     return out.decode("utf-8", "replace"), truncated
 
 
@@ -825,6 +897,9 @@ def commit_message(
     session_id: str | None,
     *,
     baseline: bool = False,
+    tool_call_id: str | None = None,
+    operation: str | None = None,
+    restore_source: str | None = None,
 ) -> str:
     if baseline:
         subject = f"baseline ({len(changes)} files)"
@@ -845,6 +920,13 @@ def commit_message(
     ]
     if baseline:
         lines.append("Studio-Baseline: 1")
+    # Only when set, so commits without them read exactly as before.
+    if tool_call_id:
+        lines.append(f"Studio-Tool-Call: {_clean(tool_call_id)}")
+    if operation:
+        lines.append(f"Studio-Operation: {_clean(operation)}")
+    if restore_source:
+        lines.append(f"Studio-Restore-Source: {_clean(restore_source)}")
     return "\n".join(lines) + "\n"
 
 
