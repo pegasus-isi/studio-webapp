@@ -513,7 +513,8 @@ def test_restore_writes_atomically_inside_user_window(env):
     assert not [p for p in os.listdir(env.project) if p.startswith(".studio-restore-")]
     assert env.ledger.windows == [
         ([os.path.join(os.path.realpath(env.project), "a.txt")],
-         {"actor": "user", "actor_source": "explicit"})
+         {"actor": "user", "actor_source": "explicit",
+          "operation": "restore", "restore_source": FULL_SHA})
     ]
 
 

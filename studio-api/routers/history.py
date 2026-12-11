@@ -545,16 +545,24 @@ async def _blob_mode(project_id: str, sha: str, rel: str) -> str | None:
 
 
 def _restore_window(
-    target: str, sha: str, *, actor: str = "user", session_id: str | None = None
+    target: str, sha: str, *, actor: str = "user", session_id: str | None = None,
+    tool_call_id: str | None = None,
 ) -> Any:
     """The explicit claim around a restore's write.
 
     The actor is the user for the History screen's Restore button and the
-    assistant when a chat tool restores on the user's say-so.
+    assistant when a chat tool restores on the user's say-so. The claim marks
+    the change as a restore from ``sha``, so its commit says where the
+    content came from.
     """
-    base: dict[str, Any] = {"actor": actor, "actor_source": "explicit"}
+    base: dict[str, Any] = {
+        "actor": actor, "actor_source": "explicit",
+        "operation": "restore", "restore_source": sha,
+    }
     if session_id:
         base["session_id"] = session_id
+    if tool_call_id:
+        base["tool_call_id"] = tool_call_id
     return ledger_mod.ledger.window([target], **base)
 
 
@@ -576,6 +584,7 @@ def _restore_target(project_id: str, rel: str) -> tuple[str, str]:
 async def restore_path(
     project_id: str, rel: str, sha: str, *,
     actor: str = "user", session_id: str | None = None,
+    tool_call_id: str | None = None,
 ) -> int:
     """Write ``rel`` back as it was at ``sha``; returns the bytes written.
 
@@ -602,7 +611,8 @@ async def restore_path(
     with contextlib.ExitStack() as stack:
         try:
             stack.enter_context(
-                _restore_window(target, sha, actor=actor, session_id=session_id)
+                _restore_window(target, sha, actor=actor, session_id=session_id,
+                                tool_call_id=tool_call_id)
             )
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
@@ -641,6 +651,7 @@ def _unlink_regular(target: str) -> None:
 async def remove_path(
     project_id: str, rel: str, sha: str, *,
     actor: str = "user", session_id: str | None = None,
+    tool_call_id: str | None = None,
 ) -> None:
     """Delete ``rel``, which did not exist at ``sha`` — the other half of
     putting a whole project back the way it was. The delete is recorded as a
@@ -649,7 +660,8 @@ async def remove_path(
     with contextlib.ExitStack() as stack:
         try:
             stack.enter_context(
-                _restore_window(target, sha, actor=actor, session_id=session_id)
+                _restore_window(target, sha, actor=actor, session_id=session_id,
+                                tool_call_id=tool_call_id)
             )
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
@@ -752,7 +764,8 @@ async def plan_restore(
 
 
 async def apply_restore(
-    plan: dict[str, Any], *, actor: str, session_id: str | None = None
+    plan: dict[str, Any], *, actor: str, session_id: str | None = None,
+    tool_call_id: str | None = None,
 ) -> dict[str, Any]:
     """Carry out a `plan_restore` plan. One file failing does not stop the
     rest; each comes back with its outcome."""
@@ -764,7 +777,8 @@ async def apply_restore(
         if action in ("restore", "recreate"):
             try:
                 out["bytes"] = await restore_path(
-                    project_id, f["path"], sha, actor=actor, session_id=session_id
+                    project_id, f["path"], sha, actor=actor, session_id=session_id,
+                    tool_call_id=tool_call_id,
                 )
                 out["ok"] = True
             except HTTPException as exc:
@@ -772,7 +786,8 @@ async def apply_restore(
         elif action == "delete":
             try:
                 await remove_path(
-                    project_id, f["path"], sha, actor=actor, session_id=session_id
+                    project_id, f["path"], sha, actor=actor, session_id=session_id,
+                    tool_call_id=tool_call_id,
                 )
                 out["ok"] = True
             except HTTPException as exc:

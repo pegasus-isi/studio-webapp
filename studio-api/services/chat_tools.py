@@ -317,15 +317,25 @@ _HISTORY_TOOLS = frozenset(
 _ACTOR: contextvars.ContextVar[tuple[str, str | None]] = contextvars.ContextVar(
     "chat_tools_actor", default=("ai:assistant", None)
 )
+# The tool call doing the writing (builtin loop only), so the change history
+# can name the exact call and not just the turn. Separate from _ACTOR so the
+# (actor, session) pair keeps its shape for the code and tests reading it.
+_TOOL_CALL: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "chat_tools_tool_call", default=None
+)
 
 
 @contextlib.contextmanager
-def acting_as(actor: str, session_id: str | None = None) -> Iterator[None]:
+def acting_as(
+    actor: str, session_id: str | None = None, tool_call_id: str | None = None
+) -> Iterator[None]:
     """Attribute writes made by tools called inside the block."""
     token = _ACTOR.set((actor, session_id))
+    call_token = _TOOL_CALL.set(tool_call_id)
     try:
         yield
     finally:
+        _TOOL_CALL.reset(call_token)
         _ACTOR.reset(token)
 
 
@@ -656,7 +666,9 @@ async def _history_tool(
         if name == "preview_project_restore":
             return _format_restore(plan, applied=False)
         actor, session_id = _ACTOR.get()
-        result = await history.apply_restore(plan, actor=actor, session_id=session_id)
+        result = await history.apply_restore(
+            plan, actor=actor, session_id=session_id, tool_call_id=_TOOL_CALL.get()
+        )
         log.info(
             "chat_history_restore", project_id=project_id, rev=plan["rev"],
             actor=actor, files=len(result["files"]),

@@ -420,7 +420,9 @@ def test_run_tool_gated_claims_during_execution(chat_ws, ws, monkeypatch):
 
     events = asyncio.run(go())
     assert events[-1]["_final_result"].text == "ok"
-    assert seen["att"] == L.Attribution("ai:pegasus-chat", "explicit", "turn-7")
+    # The call id rides along, so each tool call's writes are their own commit.
+    assert seen["att"] == L.Attribution("ai:pegasus-chat", "explicit", "turn-7",
+                                        tool_call_id="c1")
     assert not any(c.end is None for c in L.ledger._claims)
 
 

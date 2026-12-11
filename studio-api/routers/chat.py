@@ -1231,7 +1231,7 @@ async def _run_tool_gated(
         "arguments": _public_args(arguments),
     }}
     public_args = _public_args(arguments)
-    with _change_claim(name, public_args, request_id):
+    with _change_claim(name, public_args, request_id, arguments.get("_call_id") or None):
         raw = await _execute_tool(name, public_args, scope)
     outcome = raw if isinstance(raw, ToolOutcome) else ToolOutcome(text=raw)
     hint = _workflow_lookup_hint(name, public_args, outcome.text)
@@ -1251,7 +1251,10 @@ _CHANGE_PATH_TOOLS = frozenset({"write_file", "edit_file", "create_directory", "
 
 
 def _change_claim(
-    name: str, arguments: dict[str, Any], request_id: str
+    name: str,
+    arguments: dict[str, Any],
+    request_id: str,
+    tool_call_id: str | None = None,
 ) -> AbstractContextManager[None]:
     """A change-tracking claim around one tool execution. Never raises.
 
@@ -1264,7 +1267,7 @@ def _change_claim(
         if name in _chat_tools.WRITE_TOOLS:
             # The restore claims its own paths (routers/history.py); this
             # only tells it whose name to claim them in.
-            return _chat_tools.acting_as("ai:pegasus-chat", request_id)
+            return _chat_tools.acting_as("ai:pegasus-chat", request_id, tool_call_id)
         if name == "run_command":
             from services.change_tracking.ledger import window_safely
 
@@ -1274,6 +1277,7 @@ def _change_claim(
                 actor_source="explicit",
                 session_id=request_id,
                 all_projects=True,
+                tool_call_id=tool_call_id,
             )
         if name not in _CHANGE_PATH_TOOLS:
             return nullcontext()
@@ -1294,6 +1298,7 @@ def _change_claim(
             actor="ai:pegasus-chat",
             actor_source="explicit",
             session_id=request_id,
+            tool_call_id=tool_call_id,
         )
     except Exception as e:  # noqa: BLE001
         log.warning("change_claim_failed", tool=name, error=str(e))
