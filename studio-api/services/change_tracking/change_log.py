@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import getpass
 import os
 import random
 import re
@@ -106,6 +107,20 @@ def user() -> str:
     """The value routers/chat.py sends to the Bot Server as ``user``, so the
     records join research_db.chat on it."""
     return os.environ.get("JUPYTERHUB_USER", "unknown") or "unknown"
+
+
+def studio_user_id() -> str | None:
+    """The Studio user, resolved the way docker/jupyter/jupyter_server_config.py
+    resolves the id it gives the cell-toolbar client (``pegasusBotUserId``), so
+    the records also join research_db.cellbutton where chat sends "unknown"."""
+    for name in ("JUPYTERHUB_USER", "STUDIO_USER", "USER"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    try:
+        return getpass.getuser() or None
+    except Exception:  # noqa: BLE001 - no passwd entry for the uid in a container
+        return None
 
 
 def _text(value: str | None, limit: int | None = _MAX_ID) -> str | None:
@@ -335,6 +350,7 @@ class ChangeLog:
                 "actor_source": row["actor_source"],
                 "bytes": row.get("bytes"),
                 "user": _text(user()),
+                "studio_user_id": _text(studio_user_id()),
                 "request_id": _text(session) if actor in (CHAT_ACTOR, BOT_ACTOR) else None,
                 "tool_call_id": _text(row.get("tool_call_id")) if actor == CHAT_ACTOR else None,
                 "operation": operation,

@@ -184,6 +184,7 @@ def test_records_per_change_type_and_actor(ws, log_on):
 
     for r in recs:
         assert r["user"] == "alice"
+        assert r["studio_user_id"] == "alice"
         assert r["project_id"] == "proj"
         assert isinstance(r["ts"], int) and r["ts"] > 1_600_000_000_000
         assert r["schema_version"] == 1
@@ -425,3 +426,39 @@ def test_big_commit_goes_in_several_batches(ws, log_on, monkeypatch):
 
     run_tracker(ws, body)
     assert server.requests == 3
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({"JUPYTERHUB_USER": "hub", "STUDIO_USER": "studio", "USER": "login"}, "hub"),
+        ({"STUDIO_USER": "studio", "USER": "login"}, "studio"),
+        ({"USER": "login"}, "login"),
+    ],
+)
+def test_studio_user_id_follows_the_toolbar_client(monkeypatch, env, expected):
+    """Same order as jupyter_server_config.py's pegasusBotUserId; ``user``
+    stays the chat value, which is "unknown" without JupyterHub."""
+    from services.change_tracking import change_log
+
+    for name in ("JUPYTERHUB_USER", "STUDIO_USER", "USER"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert change_log.studio_user_id() == expected
+    assert change_log.user() == env.get("JUPYTERHUB_USER", "unknown")
+
+
+def test_studio_user_id_falls_back_to_the_login_name(monkeypatch):
+    from services.change_tracking import change_log
+
+    for name in ("JUPYTERHUB_USER", "STUDIO_USER", "USER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(change_log.getpass, "getuser", lambda: "uid-user")
+    assert change_log.studio_user_id() == "uid-user"
+
+    def no_passwd_entry():
+        raise KeyError("getpwuid(): uid not found")
+
+    monkeypatch.setattr(change_log.getpass, "getuser", no_passwd_entry)
+    assert change_log.studio_user_id() is None
