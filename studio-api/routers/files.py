@@ -5,8 +5,10 @@ Ported _safe_path() from pegasus-ai-extension/tools.py.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
+import time
 from datetime import datetime, timezone
 
 import structlog
@@ -242,40 +244,31 @@ async def list_files(path: str = Query("", description="Directory path")) -> Fil
     return FileListResponse(path=resolved, entries=entries)
 
 
-@router.get("/search")
-async def search_files(
-    q: str = Query("", max_length=100, description="Fuzzy search query"),
-    limit: int = Query(20, ge=1, le=50, description="Max results"),
-) -> list[dict]:
-    """Fuzzy file/dir search for @ mentions, scoped to projects + uploads.
+#: Directory names never descended into by @-mention search, at any depth.
+_SEARCH_SKIP_DIRS = frozenset({
+    ".git", ".hg", "node_modules", ".pegasus", "__pycache__", ".mypy_cache",
+    ".pytest_cache", "site-packages", ".opencode", ".ipynb_checkpoints",
+    ".venv", "venv",
+    # run_flow scratch/output: run artifacts, and the bulk of a project's files
+    "wf-scratch", "wf-output",
+    *PROTECTED_SUBDIRS,  # .studio .ssh .condor .config .local .gnupg — never descend
+})
+#: Skipped only directly under a project (``workflows/<project>/``): Pegasus
+#: submit dirs and plan output — the same split the change tracker uses.
+_SEARCH_SKIP_PROJECT_DIRS = frozenset({"submit", "output"})
+#: Bounds on one search walk. A query with few matches otherwise visits every
+#: file before it can stop on ``limit * 3`` hits.
+_SEARCH_MAX_ENTRIES = 20_000
+_SEARCH_MAX_SECONDS = 1.0
 
-    Walks only the new project and upload directories — not the whole $HOME —
-    and returns list of {path, type: file|dir} with paths relative to
-    WORKSPACE_ROOT ($HOME), capped and sorted. Respects .gitignore-ish ignores.
-    """
-    q = q.strip().lower()
+
+def _search_walk(q: str, limit: int) -> list[dict]:
+    """The @-mention walk behind `search_files`. Runs in a worker thread."""
     results: list[dict] = []
-    ignore_dirs = {
-        ".git",
-        ".hg",
-        "node_modules",
-        ".pegasus",
-        "__pycache__",
-        ".mypy_cache",
-        ".pytest_cache",
-        "site-packages",
-        ".opencode",
-        ".ipynb_checkpoints",
-        ".venv",
-        "venv",
-        *PROTECTED_SUBDIRS,  # .studio .ssh .condor .config .local .gnupg — never descend
-    }
     # Fresh start: only new projects + uploads. Legacy $HOME/work/workflows
     # is listed in the Workflows tab but intentionally not @-searchable.
-    scan_roots = [
-        workflows_dir(WORKSPACE_ROOT),
-        data_dir(WORKSPACE_ROOT),
-    ]
+    projects_root = workflows_dir(WORKSPACE_ROOT)
+    scan_roots = [projects_root, data_dir(WORKSPACE_ROOT)]
     # Always list the roots themselves (even missing/empty): "workflows" and
     # "data" are well-known names and valid tool paths — write_file makedirs
     # them on demand, so there is always something passable to @-mention.
@@ -288,14 +281,24 @@ async def search_files(
         except HTTPException:
             continue
         results.append({"path": rel, "type": "dir"})
+
+    deadline = time.monotonic() + _SEARCH_MAX_SECONDS
+    visited = 0
     for scan_root in dict.fromkeys(scan_roots):
         if not os.path.isdir(scan_root):
             continue
         for root, dirs, files in os.walk(scan_root):
             # prune ignored + all dot-dirs in-place; dot-*files* (e.g. .pegasushub.yml)
             # are still returned below so the model can see project markers.
-            dirs[:] = [d for d in dirs if d not in ignore_dirs and not d.startswith(".")]
+            at_project_top = os.path.dirname(root) == projects_root
+            dirs[:] = [
+                d for d in dirs
+                if d not in _SEARCH_SKIP_DIRS
+                and not d.startswith(".")
+                and not (at_project_top and d in _SEARCH_SKIP_PROJECT_DIRS)
+            ]
             for name in dirs + files:
+                visited += 1
                 full = os.path.join(root, name)
                 rel = os.path.relpath(full, WORKSPACE_ROOT)  # stays $HOME-relative
                 if q and q not in rel.lower():
@@ -313,11 +316,30 @@ async def search_files(
                     continue
                 results.append({"path": rel, "type": "dir" if is_dir else "file"})
                 if len(results) >= limit * 3:
-                    break
-            if len(results) >= limit * 3:
-                break
-        if len(results) >= limit * 3:
-            break
+                    return results
+            if visited >= _SEARCH_MAX_ENTRIES or time.monotonic() >= deadline:
+                log.info("file_search_truncated", visited=visited, q_len=len(q))
+                return results
+    return results
+
+
+@router.get("/search")
+async def search_files(
+    q: str = Query("", max_length=100, description="Fuzzy search query"),
+    limit: int = Query(20, ge=1, le=50, description="Max results"),
+) -> list[dict]:
+    """Fuzzy file/dir search for @ mentions, scoped to projects + uploads.
+
+    Walks only the new project and upload directories — not the whole $HOME —
+    and returns list of {path, type: file|dir} with paths relative to
+    WORKSPACE_ROOT ($HOME), capped and sorted. Respects .gitignore-ish ignores.
+    """
+    q = q.strip().lower()
+    # The walk is synchronous filesystem work over trees that can hold tens
+    # of thousands of run artifacts, often on NFS: on the event loop it
+    # stalled every other request (chat streams, run monitoring) for each
+    # keystroke after '@'. Run it in a thread, and bound it.
+    results = await asyncio.to_thread(_search_walk, q, limit)
     if q:
         # prefix match first, then dirs before files, then alphabetical
         results.sort(

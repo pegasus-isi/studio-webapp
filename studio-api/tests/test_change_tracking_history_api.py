@@ -45,6 +45,7 @@ class Calls:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
         self.blobs: dict[str, bytes] = {"a.txt": b"old contents\n"}
+        self.modes: dict[str, str] = {}  # git mode per path; default 100644
 
 
 @pytest.fixture
@@ -89,7 +90,8 @@ def env(tmp_path, monkeypatch):
         if args[:1] == ("ls-tree",):
             rel = args[-1]
             if rel in rec.blobs:
-                return f"100644 blob {'1' * 40}\t{rel}\x00".encode()
+                mode = rec.modes.get(rel, "100644")
+                return f"{mode} blob {'1' * 40}\t{rel}\x00".encode()
         return b""
 
     monkeypatch.setattr(store, "repo_exists", repo_exists)
@@ -103,6 +105,15 @@ def env(tmp_path, monkeypatch):
     fake_ledger = FakeLedger()
     monkeypatch.setattr(ledger_mod, "ledger", fake_ledger)
 
+    # No tracker runs here; a restore needs its flush to report success.
+    e_flush = {"ok": True, "calls": 0}
+
+    async def flush(pid=None, timeout=30.0):
+        e_flush["calls"] += 1
+        return e_flush["ok"]
+
+    monkeypatch.setattr(history.tracker, "flush", flush)
+
     app = FastAPI()
     app.include_router(history.router)
 
@@ -114,6 +125,7 @@ def env(tmp_path, monkeypatch):
     e.project = project
     e.rec = rec
     e.ledger = fake_ledger
+    e.flush = e_flush
     e.client = TestClient(app)  # peer host "testclient": not loopback
     e.local = TestClient(app, client=("127.0.0.1", 50000))
     return e
@@ -552,3 +564,76 @@ def test_claim_route_not_captured_by_project_routes(env):
     # GET /claim must not be served as a project named "claim".
     r = env.client.get("/api/history/claim")
     assert r.status_code in (404, 405)
+
+
+def test_restore_refused_when_flush_incomplete(env):
+    """An unfinished flush means the file on disk may not be in history:
+    overwriting it then could lose an edit for good, so the restore stops."""
+    (env.project / "a.txt").write_text("current, never committed")
+    env.rec.blobs["a.txt"] = b"old"
+    env.flush["ok"] = False
+    r = env.client.post(f"/api/history/{PID}/restore", json={"path": "a.txt", "rev": GOOD_REV})
+    assert r.status_code == 503
+    assert env.flush["calls"] == 1
+    assert (env.project / "a.txt").read_text() == "current, never committed"
+
+
+def test_restore_recreates_executable_bit(env):
+    """git records 100755; a deleted script restored as 0644 fails to run."""
+    env.rec.blobs["bin/wrapper.sh"] = b"#!/bin/sh\necho hi\n"
+    env.rec.modes["bin/wrapper.sh"] = "100755"
+    r = env.client.post(
+        f"/api/history/{PID}/restore", json={"path": "bin/wrapper.sh", "rev": GOOD_REV}
+    )
+    assert r.status_code == 200, r.text
+    mode = os.stat(env.project / "bin" / "wrapper.sh").st_mode & 0o777
+    assert mode & 0o111 == 0o111, oct(mode)
+
+
+def test_restore_clears_executable_bit_git_did_not_record(env):
+    target = env.project / "a.txt"
+    target.write_text("current")
+    os.chmod(target, 0o750)
+    r = env.client.post(f"/api/history/{PID}/restore", json={"path": "a.txt", "rev": GOOD_REV})
+    assert r.status_code == 200, r.text
+    assert os.stat(target).st_mode & 0o777 == 0o640
+
+
+def test_restore_before_uses_the_parent_commit(env, monkeypatch):
+    """Bringing back a deleted file restores from the delete's parent, which
+    has the file even when its only version is the un-indexed baseline."""
+    seen = []
+    real_resolve = store.resolve_rev
+
+    async def resolve_rev(pid, rev):
+        seen.append(rev)
+        if rev.endswith("^"):
+            return "b" * 40
+        return await real_resolve(pid, rev)
+
+    monkeypatch.setattr(store, "resolve_rev", resolve_rev)
+    env.rec.blobs["config.yml"] = b"k: v\n"
+    r = env.client.post(
+        f"/api/history/{PID}/restore",
+        json={"path": "config.yml", "rev": GOOD_REV, "before": True},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["rev"] == "b" * 40
+    assert seen[-1] == f"{FULL_SHA}^"
+    assert (env.project / "config.yml").read_bytes() == b"k: v\n"
+
+
+def test_restore_before_root_commit_is_404(env, monkeypatch):
+    real_resolve = store.resolve_rev
+
+    async def resolve_rev(pid, rev):
+        if rev.endswith("^"):
+            return None
+        return await real_resolve(pid, rev)
+
+    monkeypatch.setattr(store, "resolve_rev", resolve_rev)
+    r = env.client.post(
+        f"/api/history/{PID}/restore",
+        json={"path": "a.txt", "rev": GOOD_REV, "before": True},
+    )
+    assert r.status_code == 404

@@ -242,6 +242,71 @@ def test_byte_budget_spreads_a_big_project_over_passes(ws, monkeypatch):
     assert len([c for c in commits if not c["baseline"]]) >= 2
 
 
+# --- flush as a restore precondition ----------------------------------------------
+
+
+def test_project_flush_skips_other_projects_reconciles(ws):
+    """A restore flushes one project; it must not wait behind every other
+    project's low-priority reconcile (startup and the safety sweep queue one
+    per project), or the 15 s restore timeout is easy to hit."""
+    (ws / "p").mkdir()
+    (ws / "p" / "a.txt").write_text("a\n")
+
+    async def body(tracker, db):
+        assert await tracker.flush("p")
+        orig = tracker._commit_project
+
+        async def slow(pid, sealed):
+            if pid.startswith("q"):
+                await asyncio.sleep(0.3)
+                return None
+            return await orig(pid, sealed)
+
+        tracker._commit_project = slow
+        for i in range(20):  # 6 s of queued work for other projects
+            tracker._enqueue_reconcile(f"q{i}")
+        (ws / "p" / "a.txt").write_text("b\n")
+        t0 = time.monotonic()
+        ok = await tracker.flush("p", timeout=5)
+        return ok, time.monotonic() - t0, await _log("p")
+
+    ok, elapsed, commits = run_tracker(ws, body)
+    assert ok
+    assert elapsed < 3, elapsed
+    assert len(commits) == 2
+
+
+def test_flush_reports_a_failed_pass(ws):
+    """flush returning True is what lets a restore overwrite files; a pass
+    that failed must not look like one that committed."""
+    (ws / "p").mkdir()
+    (ws / "p" / "a.txt").write_text("a\n")
+
+    async def body(tracker, db):
+        assert await tracker.flush("p")
+        orig = tracker._commit_project_inner
+
+        async def broken(pid, work, sealed):
+            raise RuntimeError("disk full")
+
+        tracker._commit_project_inner = broken
+        (ws / "p" / "a.txt").write_text("b\n")
+        failed = await tracker.flush("p")
+        tracker._commit_project_inner = orig
+        recovered = await tracker.flush("p")
+        return failed, recovered
+
+    failed, recovered = run_tracker(ws, body)
+    assert failed is False
+    assert recovered is True
+
+
+def test_flush_is_false_when_not_running():
+    from services.change_tracking.worker import ChangeTracker
+
+    assert asyncio.run(ChangeTracker().flush("p")) is False
+
+
 # --- purge ---------------------------------------------------------------------------
 
 

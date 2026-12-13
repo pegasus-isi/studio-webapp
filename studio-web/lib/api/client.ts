@@ -1538,13 +1538,19 @@ export async function getHistoryDiff(
   );
 }
 
+/**
+ * Write `path` back as it was at `rev`, or with `before` at the commit just
+ * before `rev` — how a deleted file is brought back, since the delete's own
+ * commit no longer has it.
+ */
 export async function restoreFileVersion(
   projectId: string,
   path: string,
-  rev: string
+  rev: string,
+  before = false
 ) {
   return request<{ restored: string; rev: string; bytes: number }>(
     historyPath(projectId, "/restore"),
-    { method: "POST", body: JSON.stringify({ path, rev }) }
+    { method: "POST", body: JSON.stringify({ path, rev, before }) }
   );
 }

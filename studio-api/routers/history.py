@@ -492,10 +492,22 @@ class RestoreRequest(BaseModel):
     # is the same 400 it is on the read endpoints rather than a 422.
     path: str
     rev: str
+    # Restore from the commit *before* `rev`. A delete row's own commit no
+    # longer has the file; its parent always does, even when the only earlier
+    # version is the baseline (never indexed as a change row) or a row the
+    # client has not paged in.
+    before: bool = False
 
 
-def _write_atomically(project_real: str, rel: str, content: bytes) -> None:
+def _write_atomically(
+    project_real: str, rel: str, content: bytes, *, executable: bool | None = None
+) -> None:
     """Replace project_real/rel with content via a temp file + os.replace.
+
+    ``executable`` is the blob's git mode (100755 vs 100644) — the only
+    permission git records. The other bits come from the file being
+    replaced, or 0644 for one being recreated; the execute bits are then
+    set (where readable) or cleared to match, so a restored script runs.
 
     Runs in a worker thread. Re-checks the no-symlink invariant after creating
     parent directories, and opens the temp file O_EXCL|O_NOFOLLOW, so a symlink
@@ -516,6 +528,10 @@ def _write_atomically(project_real: str, rel: str, content: bytes) -> None:
     mode = 0o644
     with contextlib.suppress(FileNotFoundError):
         mode = os.stat(target, follow_symlinks=False).st_mode & 0o7777
+    if executable is True:
+        mode |= (mode & 0o444) >> 2
+    elif executable is False:
+        mode &= ~0o111
 
     tmp = os.path.join(parent, f".studio-restore-{secrets.token_hex(8)}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
@@ -581,6 +597,26 @@ def _restore_target(project_id: str, rel: str) -> tuple[str, str]:
     return project_real, target
 
 
+async def _flush_before_restore(project_id: str) -> None:
+    """Commit the project's pending edits, or refuse the restore with 503.
+
+    A restore overwrites files; it is undoable only because what it
+    overwrites is already in history. If the flush did not finish (tracker
+    not running, timed out behind other work, a commit pass failed or was
+    capped), the comparison could miss a fresh edit or the write could
+    destroy one that was never recorded — so stop rather than guess.
+    """
+    if not await tracker.flush(project_id, timeout=15.0):
+        log.warning("history_restore_refused_unflushed", project_id=project_id)
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Change history has not caught up with the latest edits;"
+                " try the restore again in a moment"
+            ),
+        )
+
+
 async def restore_path(
     project_id: str, rel: str, sha: str, *,
     actor: str = "user", session_id: str | None = None,
@@ -617,7 +653,10 @@ async def restore_path(
         except Exception as exc:  # noqa: BLE001 — attribution is best-effort
             log.warning("change_claim_failed", source="history_restore", error=repr(exc))
         try:
-            await asyncio.to_thread(_write_atomically, project_real, rel, content)
+            await asyncio.to_thread(
+                _write_atomically, project_real, rel, content,
+                executable=(mode == "100755"),
+            )
         except IsADirectoryError:
             raise HTTPException(status_code=409, detail="A directory exists at that path")
         except PermissionError:
@@ -716,8 +755,7 @@ async def plan_restore(
     sha = await _resolve(project_id, rev)
     prefixes = [_resolve_path(project_id, p)[0] for p in paths] if paths else None
 
-    with contextlib.suppress(Exception):
-        await tracker.flush(project_id, timeout=15.0)
+    await _flush_before_restore(project_id)
 
     commit = await _store_call(
         "commit_info", project_id, store.commit_info(project_id, sha)
@@ -807,6 +845,14 @@ async def restore_file(project_id: str, req: RestoreRequest) -> dict[str, Any]:
     _require_repo(project_id)
     rel, _ = _resolve_path(project_id, req.path)
     sha = await _resolve(project_id, req.rev)
+    if req.before:
+        parent = await _store_call(
+            "resolve_rev", project_id, store.resolve_rev(project_id, f"{sha}^")
+        )
+        if not parent:
+            raise HTTPException(status_code=404, detail="No earlier version recorded")
+        sha = parent
+    await _flush_before_restore(project_id)
     size = await restore_path(project_id, rel, sha)
     return {"restored": rel, "rev": sha, "bytes": size}
 
