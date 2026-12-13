@@ -182,8 +182,9 @@ writable by the injected uid, so **never bake a rendered config into the image**
   For local backend dev, point `KNOWLEDGE_ROOT` at a clone's
   `plugins/pegasus-ai`, otherwise the tree resolves empty.
 - **jupyter-pegasus-ai-client/** — vendored copy of TauferLab's private client (see its
-  `VENDORED.md`); local mods are limited to three files (`src/configPlugin.tsx`,
-  `src/api.ts`, `src/toolbarPlugin.ts`). Disable with `--build-arg
+  `VENDORED.md`); local mods are limited to three source files (`src/configPlugin.tsx`,
+  `src/api.ts`, `src/toolbarPlugin.ts`) plus a hatchling cap in `pyproject.toml`,
+  each listed in `VENDORED.md`. Disable with `--build-arg
   ENABLE_PEGASUS_BOT_CLIENT=0`. Respect the vendoring boundary.
 - **Planning on the submit host** (`services/remote_exec.py`) is an HTCondor
   local-universe job, and the schedd starts those (and DAGMan) from its
