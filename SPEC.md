@@ -616,13 +616,23 @@ also sent to the PegasusAI Bot Server (`PEGASUS_BOT_SERVER_URL`, POST
 login: the Bot Server owns the write (`services/change_tracking/change_log.py`).
 
 - **Record:** one per file per commit — `project_id`, `commit_sha`, `ts` (ms,
-  UTC; whole seconds, from the commit date), `change_type`, `path`,
-  `old_path`, `actor`, `actor_source`, `bytes`, `user` (`JUPYTERHUB_USER`, the
-  value chat sends the Bot Server), `studio_user_id` (`JUPYTERHUB_USER`, else
-  `STUDIO_USER`, `USER` or the login name: the id Studio gives the cell-toolbar
-  client, so it joins `cellbutton` records where chat sends `unknown`), `request_id`, `tool_call_id`, `operation`
-  + `restore_source_commit`, `diff` (+ `diff_truncated`, cap
-  `STUDIO_CHANGE_LOG_MAX_DIFF_BYTES`, 64 KiB), `redacted`, `schema_version`.
+  UTC; whole seconds, from the commit date), `change_type`, `path` (absolute,
+  in the container: `~/workflows/<project>/<file>` resolved), `rel_path`
+  (project-relative; with `commit_sha`, the server's upsert key), `old_path`
+  (absolute, renames only), `actor`, `actor_source`, `bytes`, `user` (the
+  value chat sends the Bot Server: `JUPYTERHUB_USER`, else `STUDIO_USER`,
+  `USER` or the login name, `unknown` only when there is none — one resolver,
+  `services/bot_user.py`, for chat, the change log and the cell-toolbar
+  client's `pegasusBotUserId`, so all three join), `studio_user_id` (the same
+  resolution, None instead of `unknown`), `request_id`, `tool_call_id`,
+  `operation` + `restore_source_commit`, `diff` (+ `diff_truncated`, cap
+  `STUDIO_CHANGE_LOG_MAX_DIFF_BYTES`, 64 KiB), `redacted`, `schema_version`
+  (2; version 1 sent the project-relative path as `path` and, without
+  JupyterHub, `unknown` as `user`).
+- **Why the key is `rel_path`:** a project rename resends its history under
+  the new id. Commits and project-relative paths are unchanged, the absolute
+  paths are not, so keying on `rel_path` moves each record instead of adding
+  a second one.
 - **Prompt join keys:** `request_id` is the chat turn's request id for
   `ai:pegasus-chat` (the commit's `Studio-Session`) and the relayed toolbar
   request's id for `ai:pegasus-bot`; `tool_call_id` is the chat tool call
