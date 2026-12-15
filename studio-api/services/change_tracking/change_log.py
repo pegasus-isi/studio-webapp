@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import getpass
 import os
 import random
 import re
@@ -40,6 +39,8 @@ from typing import Any
 
 import httpx
 import structlog
+
+from services import bot_user
 
 from . import config, store
 from .redact import redact
@@ -106,21 +107,15 @@ def endpoint() -> str:
 def user() -> str:
     """The value routers/chat.py sends to the Bot Server as ``user``, so the
     records join research_db.chat on it."""
-    return os.environ.get("JUPYTERHUB_USER", "unknown") or "unknown"
+    return bot_user.bot_user()
 
 
 def studio_user_id() -> str | None:
     """The Studio user, resolved the way docker/jupyter/jupyter_server_config.py
     resolves the id it gives the cell-toolbar client (``pegasusBotUserId``), so
-    the records also join research_db.cellbutton where chat sends "unknown"."""
-    for name in ("JUPYTERHUB_USER", "STUDIO_USER", "USER"):
-        value = os.environ.get(name)
-        if value:
-            return value
-    try:
-        return getpass.getuser() or None
-    except Exception:  # noqa: BLE001 - no passwd entry for the uid in a container
-        return None
+    the records also join research_db.cellbutton. The same value as ``user``
+    unless there is no user at all (None here, "unknown" there)."""
+    return bot_user.studio_user()
 
 
 def _text(value: str | None, limit: int | None = _MAX_ID) -> str | None:

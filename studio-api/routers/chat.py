@@ -584,6 +584,7 @@ TOOL_DEFINITIONS = [
 from services import chat_tools as _chat_tools
 from services import chat_edit as _chat_edit
 from services import chat_verify as _chat_verify
+from services import bot_user
 
 TOOL_DEFINITIONS += _chat_tools.TOOL_DEFINITIONS
 
@@ -2321,7 +2322,7 @@ async def chat_stream(request: Request) -> StreamingResponse:
     wire_api = (config.get("extra_config") or {}).get("wire_api", "auto")
 
     use_bot_route = _PEGASUS_BOT_CHAT_ENABLED and bool(PEGASUS_BOT_SERVER_URL)
-    user = os.environ.get("JUPYTERHUB_USER", "unknown")
+    user = bot_user.bot_user()
 
     # Optional output ceiling: extra_config.max_tokens. Unset means the model
     # and endpoint decide, which is what reasoning models need — a fixed cap is
