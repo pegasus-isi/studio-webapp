@@ -15,7 +15,7 @@ cursor, rebuilt from git". A commit only marks its project dirty. So:
 
 * nothing is lost to a crash, a restart or an outage — the cursor did not
   move, and the next pass resends from it;
-* nothing is duplicated — the server upserts on (commit_sha, path), so a
+* nothing is duplicated — the server upserts on (commit_sha, rel_path), so a
   resend of an acknowledged-but-not-yet-recorded batch replaces itself;
 * nothing blocks a save or a commit — the commit path only adds a project id
   to a set; HTTP happens in this module's own task, with backoff.
@@ -24,7 +24,9 @@ All projects are swept on start and again after the server comes back from a
 failure. Baseline commits (a project's first snapshot) are skipped, as are
 project renames and purges: those are history housekeeping, not edits. After
 a rename the project's cursor is dropped, so its history is resent under the
-new id and the upsert moves the existing records to it.
+new id and the upsert moves the existing records to it. That is why the key is
+the project-relative ``rel_path``: ``path`` is the absolute path, which a
+rename changes.
 """
 
 from __future__ import annotations
@@ -50,7 +52,9 @@ log = structlog.get_logger()
 ENV_FLAG = "STUDIO_CHANGE_LOG_MONGO"
 TOKEN_ENV = "STUDIO_CHANGE_LOG_TOKEN"
 TOKEN_HEADER = "X-File-Changes-Token"
-SCHEMA_VERSION = 1
+#: 2: ``path`` and ``old_path`` are absolute; ``rel_path`` is the project-relative
+#: path (the server's key, with ``commit_sha``).
+SCHEMA_VERSION = 2
 
 #: Same default as routers/pegasus_bot.py: the cluster-internal Bot Server.
 DEFAULT_BOT_URL = "http://server.ai-bot:8000"
@@ -116,6 +120,14 @@ def studio_user_id() -> str | None:
     the records also join research_db.cellbutton. The same value as ``user``
     unless there is no user at all (None here, "unknown" there)."""
     return bot_user.studio_user()
+
+
+def absolute_path(project_id: str, rel_path: str | None) -> str | None:
+    """Where the file is in this container: the project folder plus the
+    project-relative path git recorded."""
+    if rel_path is None:
+        return None
+    return os.path.join(store.project_dir(project_id), rel_path)
 
 
 def _text(value: str | None, limit: int | None = _MAX_ID) -> str | None:
@@ -339,8 +351,9 @@ class ChangeLog:
                 "commit_sha": info["sha"],
                 "ts": _ts_ms(row["ts"]),
                 "change_type": row["change_type"],
-                "path": _text(row["path"], 4096),
-                "old_path": _text(row.get("old_path"), 4096),
+                "path": _text(absolute_path(pid, row["path"]), 4096),
+                "rel_path": _text(row["path"], 4096),
+                "old_path": _text(absolute_path(pid, row.get("old_path")), 4096),
                 "actor": _text(actor) or "unknown",
                 "actor_source": row["actor_source"],
                 "bytes": row.get("bytes"),
