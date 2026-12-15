@@ -2,7 +2,7 @@
 /file_changes (research_db.file_changes), off unless STUDIO_CHANGE_LOG_MONGO=1.
 
 A fake Bot Server (httpx.MockTransport) stands in for the real one and
-upserts on (commit_sha, path) the way MongoDB does, so "no duplicates" is
+upserts on (commit_sha, rel_path) the way MongoDB does, so "no duplicates" is
 checked against both what was stored and what was posted.
 """
 
@@ -48,7 +48,7 @@ class FakeBotServer:
         records = json.loads(request.content)["records"]
         for r in records:
             self.posted.append(r)
-            self.store[(r["commit_sha"], r["path"])] = r
+            self.store[(r["commit_sha"], r["rel_path"])] = r
         if self.down == "ack_lost":
             # Stored, but the acknowledgement never makes it back.
             return httpx.Response(500, json={"detail": "lost"})
@@ -179,7 +179,10 @@ def test_records_per_change_type_and_actor(ws, log_on):
     assert {r["change_type"] for r in recs} == {"create", "modify", "rename", "delete"}
 
     renamed = server.records(change_type="rename")
-    assert [(r["old_path"], r["path"]) for r in renamed] == [("a.txt", "b.txt")]
+    assert [(r["old_path"], r["path"]) for r in renamed] == [
+        (str(ws / "proj" / "a.txt"), str(ws / "proj" / "b.txt"))
+    ]
+    assert renamed[0]["rel_path"] == "b.txt"
     assert renamed[0]["diff"].startswith("diff --git a/a.txt b/b.txt")
 
     for r in recs:
@@ -187,10 +190,12 @@ def test_records_per_change_type_and_actor(ws, log_on):
         assert r["studio_user_id"] == "alice"
         assert r["project_id"] == "proj"
         assert isinstance(r["ts"], int) and r["ts"] > 1_600_000_000_000
-        assert r["schema_version"] == 1
+        assert r["schema_version"] == 2
+        # Absolute in this container; the project-relative path is the key
+        assert r["path"] == os.path.join(str(ws), "proj", r["rel_path"])
         assert r["diff_truncated"] is False
 
-    chat = server.records(path="chat.py")
+    chat = server.records(rel_path="chat.py")
     assert len(chat) == 1
     assert chat[0]["actor"] == "ai:pegasus-chat"
     assert chat[0]["actor_source"] == "explicit"
@@ -198,18 +203,18 @@ def test_records_per_change_type_and_actor(ws, log_on):
     assert chat[0]["tool_call_id"] == "call_A"
     assert "+print('from chat')" in chat[0]["diff"]
 
-    bot = server.records(path="nb.ipynb")
+    bot = server.records(rel_path="nb.ipynb")
     assert len(bot) == 1
     assert (bot[0]["actor"], bot[0]["actor_source"]) == ("ai:pegasus-bot", "inferred")
     assert bot[0]["request_id"] == "bot-req-9"
     assert bot[0]["tool_call_id"] is None
 
-    user = server.records(path="b.txt")
+    user = server.records(rel_path="b.txt")
     assert user[0]["actor"] == "user" and user[0]["request_id"] is None
 
     restores = server.records(operation="restore")
     assert len(restores) == 1
-    assert restores[0]["path"] == "a.txt"
+    assert restores[0]["rel_path"] == "a.txt"
     assert restores[0]["restore_source_commit"] == first
     assert restores[0]["actor"] == "user"
     assert "+one" in restores[0]["diff"]
@@ -234,7 +239,7 @@ def test_baseline_commits_are_not_sent(ws, log_on):
         await until(lambda: tracker.change_log.idle, msg="idle")
 
     run_tracker(ws, body)
-    assert {r["path"] for r in server.records()} == {"new.txt"}
+    assert {r["rel_path"] for r in server.records()} == {"new.txt"}
 
 
 # --- secrets -------------------------------------------------------------------
@@ -258,13 +263,13 @@ def test_secrets_are_masked_before_sending(ws, log_on):
         await until(lambda: len(server.store) == 3, msg="sent")
 
     run_tracker(ws, body)
-    run = server.records(path="run.py")[0]
+    run = server.records(rel_path="run.py")[0]
     assert run["redacted"] is True
     assert key not in run["diff"] and "hunter2hunter2" not in run["diff"]
     assert "pw123456" not in run["diff"]
     assert "[REDACTED:anthropic_key]" in run["diff"]
-    assert server.records(path="clean.py")[0]["redacted"] is False
-    assert github not in server.records(path="notes.md")[0]["diff"]
+    assert server.records(rel_path="clean.py")[0]["redacted"] is False
+    assert github not in server.records(rel_path="notes.md")[0]["diff"]
     assert not any(key in str(r) or github in str(r) for r in server.posted)
 
 
@@ -281,7 +286,7 @@ def test_diff_is_capped(ws, log_on, monkeypatch):
         await until(lambda: server.store, msg="sent")
 
     run_tracker(ws, body)
-    rec = server.records(path="big.txt")[0]
+    rec = server.records(rel_path="big.txt")[0]
     assert rec["diff_truncated"] is True
     assert len(rec["diff"].encode()) <= 256
     assert rec["bytes"] == 5000
@@ -337,7 +342,7 @@ def test_server_down_then_backfill_without_gaps_or_duplicates(ws, log_on, failur
 
     run_tracker(ws, again)
     assert len(server.posted) == posted + 2
-    keys = [(r["commit_sha"], r["path"]) for r in server.posted]
+    keys = [(r["commit_sha"], r["rel_path"]) for r in server.posted]
     assert len(keys) == len(set(keys))
 
 
@@ -426,6 +431,35 @@ def test_big_commit_goes_in_several_batches(ws, log_on, monkeypatch):
 
     run_tracker(ws, body)
     assert server.requests == 3
+
+
+def test_project_rename_moves_records_instead_of_copying_them(ws, log_on):
+    """After a rename the history is resent under the new id with new absolute
+    paths; the server keys on rel_path, so each record moves."""
+    from services.change_tracking.ledger import ledger
+
+    server = log_on
+
+    async def body(tracker, db):
+        with ledger.window([str(ws / "proj")], actor="user"):
+            _write(ws / "proj" / "a.txt", "a\n")
+        await tracker.flush("proj")
+        await until(lambda: db.get_change_log_cursor("proj"), msg="cursor")
+        assert [r["path"] for r in server.records()] == [str(ws / "proj" / "a.txt")]
+
+        with ledger.window([str(ws / "proj"), str(ws / "proj2")], actor="user"):
+            os.rename(ws / "proj", ws / "proj2")
+            tracker.notify_project_renamed("proj", "proj2")
+        await tracker.flush("proj2")
+        await until(lambda: server.records(project_id="proj2"), msg="resent")
+        await until(lambda: tracker.change_log.idle, msg="idle")
+
+    run_tracker(ws, body)
+    recs = server.records()
+    assert len(recs) == 1
+    assert recs[0]["project_id"] == "proj2"
+    assert recs[0]["path"] == str(ws / "proj2" / "a.txt")
+    assert recs[0]["rel_path"] == "a.txt"
 
 
 @pytest.mark.parametrize(
