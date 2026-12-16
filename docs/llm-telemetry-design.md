@@ -157,6 +157,29 @@ same collector, the same two ways the engine's data goes:
 A real Langfuse *score* (filterable in its score views) would need a small
 relay holding the project keys, cluster-side; not built.
 
+## 4b. Workflow outcomes
+
+Chat telemetry measures conversation, not whether it produced a working
+workflow (#728). `services/usage_telemetry.py` sends these gauges on the same
+path and with the same rules as the rating gauge: every minute, re-read from
+durable state, counts only, `enduser_id` from the resource. Use
+`max_over_time` for current values. For "how many this week", take the
+difference of `max_over_time` over the two ends of the window.
+
+| Prometheus series | Labels | Source |
+|---|---|---|
+| `studio_workflows_runs` | `status`, `submitted_by` (`studio`, `agent`, `unrecorded`) | the notification engine's last scan, with `run_origin`'s mark. All status × origin pairs are sent, zeros included, so a finished run leaves its old series at 0 |
+| `studio_workflows_projects` | `origin` (`cloned`: a git checkout with a remote; `authored`: everything else) | the project directories |
+| `studio_workflows_failed_runs` | `category` (run_diagnosis), `asked_ai` (yes/no), `rerun` (`succeeded`, `failed`, …, `none`) | the feedback episodes |
+| `studio_onboarding_seconds` | `milestone` (`first_workflow`, `first_run`, `first_success`), `preexisting` | the onboarding funnel. Exclude `preexisting="true"` from any baseline |
+| `studio_workflows_run_button` | `outcome`, `stage` (the stage that ended a failed attempt) | a counter in `studio.db` (`usage_counts`) |
+
+What these do not see:
+* A plan that an agent or a terminal ran and that failed. It leaves no run
+  directory, so only the Run button's plan failures are counted.
+* Whether an authored project came from the assistant or was written by
+  hand. Nothing on disk tells those apart.
+
 ## 5. Cost
 
 The plugin exports `opencode.cost.usage`, and for us it will be close to
