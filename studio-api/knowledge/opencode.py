@@ -5,6 +5,7 @@ Ported from config_builder.py:build_opencode_config.
 
 from __future__ import annotations
 
+import getpass
 import json
 import os
 import re
@@ -44,6 +45,13 @@ def _provider_options(ptype: str, api_key: str, base_url: str) -> dict[str, str]
     are often keyless).
     """
     options: dict[str, str] = {}
+    if ptype == "gateway" and not api_key:
+        # Studio's LLM gateway authenticates nobody: the bearer token is a
+        # free-text caller label it writes to its logs (studio-llm-gateway
+        # ADR-0006). Keyless, chat traffic arrived unlabelled and could not be
+        # told apart from studio-api's own calls, which send "studio-api"
+        # (#727). Say where it comes from and whose it is.
+        api_key = _gateway_caller_label()
     if ptype in ("anthropic", "openai"):
         if api_key:
             options["apiKey"] = api_key
@@ -56,6 +64,23 @@ def _provider_options(ptype: str, api_key: str, base_url: str) -> dict[str, str]
         if api_key:
             options["apiKey"] = api_key
     return options
+
+
+def _gateway_caller_label() -> str:
+    """``studio-chat:<user>``, the label chat requests carry to the gateway.
+
+    The user is the hub's name for this server, else the login. Only plain
+    characters survive, so the label stays one readable token in the
+    gateway's log lines.
+    """
+    user = os.environ.get("JUPYTERHUB_USER") or os.environ.get("USER") or ""
+    if not user:
+        try:
+            user = getpass.getuser()
+        except Exception:  # noqa: BLE001 - no passwd entry is not fatal
+            user = ""
+    user = re.sub(r"[^A-Za-z0-9._@-]", "_", user)
+    return f"studio-chat:{user}" if user else "studio-chat"
 
 
 # The OTel plugin that turns the engine's own events into telemetry (#367
