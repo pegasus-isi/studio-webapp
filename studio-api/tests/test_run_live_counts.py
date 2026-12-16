@@ -56,7 +56,7 @@ def test_stream_sends_counts_even_when_workflow_events_jsonl_exists(tmp_path, mo
     async def fake_status(_run_dir):
         return "running"
 
-    monkeypatch.setattr(workflow_monitor, "dagman_exit_status", lambda _d: None)
+    monkeypatch.setattr(workflow_monitor, "zombie_exit_status", lambda _d: None)
     monkeypatch.setattr(workflow_monitor, "get_run_status_async", fake_status)
 
     async def first_event():

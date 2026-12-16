@@ -19,8 +19,10 @@ Fixtures are modelled on the stampede DBs of the 2026-11-10 trial (Pegasus
 from __future__ import annotations
 
 import asyncio
+import glob
 import os
 import sqlite3
+import time
 
 from services import event_reader, workflow_monitor
 from services.slow_steps import slow_steps
@@ -208,7 +210,20 @@ def _terminated(how: str) -> str:
     )
 
 
+def _age_dagman_files(run_dir) -> None:
+    """Make DAGMan's files look minutes old: the zombie guard waits out
+    monitord's lag before trusting an exit (#733)."""
+    then = time.time() - 120
+    for path in glob.glob(os.path.join(str(run_dir), "*.dag.dagman.*")):
+        os.utime(path, (then, then))
+
+
 def _job_log(run_dir, *chunks: str) -> None:
+    _write_job_log(run_dir, *chunks)
+    _age_dagman_files(run_dir)
+
+
+def _write_job_log(run_dir, *chunks: str) -> None:
     with open(os.path.join(str(run_dir), "pm-zombie-0.dag.dagman.log"), "w") as f:
         f.write("".join(chunks))
 
