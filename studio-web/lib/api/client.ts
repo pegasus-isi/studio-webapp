@@ -548,6 +548,35 @@ export async function getProjectParams(projectId: string) {
   );
 }
 
+/** Which Jupyter kernel a project's workflow script runs on (Run form picker). */
+export interface ProjectKernelState {
+  /** The project's own choice (.studio-kernel), or null to follow the default. */
+  kernel: string | null;
+  /** What it resolves to; null when the project's choice is not installed. */
+  effective: {
+    kernel: string;
+    display_name: string;
+    source: "project" | "default" | "system";
+  } | null;
+  /** What a project with no choice gets (JupyterLab's default kernel). */
+  default: { kernel: string; display_name: string };
+  kernels: { name: string; display_name: string }[];
+  error: string | null;
+}
+
+export async function getProjectKernel(projectId: string) {
+  return request<ProjectKernelState>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/kernel`
+  );
+}
+
+export async function setProjectKernel(projectId: string, kernel: string | null) {
+  return request<ProjectKernelState>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/kernel`,
+    { method: "PUT", body: JSON.stringify({ kernel }) }
+  );
+}
+
 export async function generateWorkflow(
   projectId: string,
   args: string[] = [],

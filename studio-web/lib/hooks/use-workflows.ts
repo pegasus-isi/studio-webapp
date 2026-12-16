@@ -86,6 +86,31 @@ export function useProjectParams(projectId: string) {
   });
 }
 
+export function useProjectKernel(projectId: string) {
+  return useQuery({
+    queryKey: ["project-kernel", projectId],
+    queryFn: () => api.getProjectKernel(projectId),
+    enabled: !!projectId,
+    // Envs are made in a terminal, outside anything this page sees, so look
+    // again when the user comes back to the tab.
+    refetchOnWindowFocus: true,
+  });
+}
+
+export function useSetProjectKernel() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ projectId, kernel }: { projectId: string; kernel: string | null }) =>
+      api.setProjectKernel(projectId, kernel),
+    onSuccess: (state, { projectId }) => {
+      qc.setQueryData(["project-kernel", projectId], state);
+      // The form's parameters are read by importing the generator on this
+      // kernel, and are otherwise cached forever (see useProjectParams).
+      qc.invalidateQueries({ queryKey: ["project-params", projectId] });
+    },
+  });
+}
+
 export function useGenerateWorkflow() {
   const qc = useQueryClient();
   return useMutation({
