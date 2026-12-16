@@ -585,7 +585,31 @@ async def _run_streaming(
             proc.kill()
 
 
-async def stream_build(
+async def stream_build(**kwargs: Any) -> AsyncGenerator[str, None]:
+    """:func:`_stream_build`, counted (#729): started, then how it ended,
+    read from the terminal event it already sends. A build whose reader went
+    away before the end is `interrupted`."""
+    from services.usage_telemetry import feature
+
+    feature("image_build", "started")
+    outcome = "interrupted"
+    try:
+        async for chunk in _stream_build(**kwargs):
+            if chunk.startswith("data: {") and '"status"' in chunk:
+                try:
+                    status = json.loads(chunk[len("data: "):]).get("status")
+                except ValueError:
+                    status = None
+                if status == "success":
+                    outcome = "succeeded"
+                elif status == "error":
+                    outcome = "failed"
+            yield chunk
+    finally:
+        feature("image_build", outcome)
+
+
+async def _stream_build(
     *,
     project_id: str,
     project_dir: str,

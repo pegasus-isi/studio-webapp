@@ -53,7 +53,36 @@ COUNTERS: dict[str, tuple[str, tuple[str, ...]]] = {
         " ended a failed one (generate, build, plan, submit).",
         ("outcome", "stage"),
     ),
+    "studio.feature.uses": (
+        "Uses of Studio features in this workspace: Examples, image builds,"
+        " Bring Your Own Compute, terminals, notebooks, the DAG viewer,"
+        " run and project deletes.",
+        ("feature", "action"),
+    ),
+    "studio.chat.friction": (
+        "Chat turns that went wrong: stopped by the user, ended in an engine"
+        " or provider error (kind = the error's class), or re-sent unchanged"
+        " within a few minutes.",
+        ("event", "kind"),
+    ),
 }
+
+# What the browser may count through POST /api/usage/event, and the values
+# each label may take (None: any short slug, e.g. an error class name).
+# Everything else is counted server-side, where the request already is.
+CLIENT_EVENTS: dict[str, dict[str, frozenset[str] | None]] = {
+    "studio.feature.uses": {
+        "feature": frozenset({"examples", "notebooks", "dag_viewer"}),
+        "action": frozenset({"opened"}),
+    },
+    "studio.chat.friction": {
+        "event": frozenset({"turn_error", "resend"}),
+        "kind": None,
+    },
+}
+
+# Sessions by how many prompts the user sent in them.
+SESSION_BUCKETS = ("1", "2-5", "6+")
 
 RUN_STATUSES = ("planning", "planned", "running", "succeeded", "failed", "removed")
 RUN_ORIGINS = ("studio", "agent", "unrecorded")
@@ -94,6 +123,56 @@ def record(metric: str, **labels: Any) -> None:
         return
     _pending.add(task)
     task.add_done_callback(_pending.discard)
+
+
+def feature(name: str, action: str) -> None:
+    """Count one use of a Studio feature (see COUNTERS)."""
+    record("studio.feature.uses", feature=name, action=action)
+
+
+def client_event_ok(metric: str, labels: dict[str, Any]) -> bool:
+    """Whether the browser may count this: a listed metric, exactly its
+    labels, each value one the list allows."""
+    allowed = CLIENT_EVENTS.get(metric)
+    if allowed is None or set(labels) != set(allowed):
+        return False
+    return all(
+        isinstance(v, str) and (allowed[k] is None or v in allowed[k])
+        for k, v in labels.items()
+    )
+
+
+def chat_turn(path: str, method: str) -> None:
+    """Count chat friction from a proxied engine call, by its path alone:
+    nothing on the Python side reads an OpenCode payload. A prompt counts
+    toward its session's size; an abort is the user pressing Stop."""
+    if method != "POST" or _db is None:
+        return
+    parts = path.strip("/").split("/")
+    if len(parts) != 3 or parts[0] != "session":
+        return
+    session_id, action = parts[1], parts[2]
+    if action == "abort":
+        record("studio.chat.friction", event="stopped", kind="none")
+    elif action in ("prompt_async", "message"):
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(_bump_session(_db, otlp.safe(session_id, 128)))
+        _pending.add(task)
+        task.add_done_callback(_pending.discard)
+
+
+async def _bump_session(db: Any, session_id: str) -> None:
+    try:
+        await db.bump_chat_session(session_id)
+    except Exception as e:  # noqa: BLE001
+        log.warning("usage_session_count_failed", error=str(e))
+
+
+def session_points(sizes: dict[str, int]) -> list[tuple[dict[str, Any], int]]:
+    return [({"user_messages": b}, int(sizes.get(b, 0))) for b in SESSION_BUCKETS]
 
 
 # --- derived gauges -----------------------------------------------------------
@@ -240,6 +319,18 @@ async def collect(db: Any, now_ns: int) -> list[dict[str, Any]]:
             ))
     except Exception as e:  # noqa: BLE001
         log.warning("usage_onboarding_failed", error=str(e))
+
+    try:
+        sizes = await db.chat_session_sizes()
+        if any(sizes.values()):
+            metrics.append(otlp.gauge(
+                "studio.chat.sessions",
+                "Chat sessions by how many prompts the user sent in them;"
+                " user_messages=1 is opened, asked once, left.",
+                session_points(sizes), now_ns,
+            ))
+    except Exception as e:  # noqa: BLE001
+        log.warning("usage_sessions_failed", error=str(e))
 
     try:
         by_metric: dict[str, list[tuple[dict[str, Any], int]]] = {}

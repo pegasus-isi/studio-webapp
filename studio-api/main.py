@@ -33,6 +33,7 @@ from routers import (
     settings,
     terminal,
     tools,
+    usage,
     workflows,
 )
 from services.procutil import communicate_or_kill
@@ -420,6 +421,7 @@ app.include_router(dashboard.router)
 app.include_router(provisioning.router)
 app.include_router(pegasus_bot.router)
 app.include_router(marketplace.router)
+app.include_router(usage.router)
 
 
 @app.get("/api/whoami")

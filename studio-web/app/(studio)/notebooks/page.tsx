@@ -24,6 +24,7 @@ import { useSearchParams } from "next/navigation";
 import { useWorkspaceStore } from "@/lib/stores/workspace-store";
 import * as api from "@/lib/api/client";
 import { jupyterUrl } from "@/lib/urls";
+import { countFeature } from "@/lib/usage";
 
 export default function NotebooksPage() {
   const jupyterStatus = useWorkspaceStore((s) => s.jupyterStatus);
@@ -33,6 +34,12 @@ export default function NotebooksPage() {
   // without the browser treating it as a history entry).
   const [reloadKey, setReloadKey] = useState(0);
   const runningRef = useRef(false);
+
+  // Counted once per visit to the page (#729); reloading the frame is not a
+  // new visit.
+  useEffect(() => {
+    countFeature("notebooks");
+  }, []);
 
   // `?path=` opens a specific folder or file — how "Open in JupyterLab" on a
   // workflow and "Files" on a run get here instead of spawning a tab. The

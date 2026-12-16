@@ -146,6 +146,9 @@ async def create_terminal(body: CreateTerminalBody) -> dict:
         raise HTTPException(
             status_code=400, detail=f"Unsupported terminal type: {body.type!r}"
         )
+    from services.usage_telemetry import feature
+
+    feature("terminal", "bash" if body.type == "bash" else body.tool_id or "tool")
     return ts.meta(session)
 
 

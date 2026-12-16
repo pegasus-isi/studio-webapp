@@ -190,6 +190,13 @@ async def proxy(path: str, request: Request) -> Response:
             {"detail": f"Chat engine unreachable: {e}"}, status_code=502
         )
 
+    if upstream.status_code < 400:
+        # Chat friction by path only: a prompt grows its session's count,
+        # an abort is Stop (#729). The payload is not read.
+        from services import usage_telemetry
+
+        usage_telemetry.chat_turn(path, request.method)
+
     async def relay():
         # aiter_raw, not aiter_bytes: the response headers are forwarded
         # verbatim, so the bytes have to stay in whatever encoding they claim.

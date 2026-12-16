@@ -180,6 +180,22 @@ What these do not see:
 * Whether an authored project came from the assistant or was written by
   hand. Nothing on disk tells those apart.
 
+## 4c. Feature usage and chat friction
+
+Counters in `usage_counts`, sent as gauges with the 4b series (#729). The
+route that does the work counts server-side. The browser reports only what
+never reaches the server as a request of its own, through
+`POST /api/usage/event`. That endpoint accepts the metrics, labels and values
+in `usage_telemetry.CLIENT_EVENTS` and nothing else.
+
+| Prometheus series | Labels | Counted |
+|---|---|---|
+| `studio_feature_uses` | `feature`, `action` | server: `examples`/`added`; `image_build`/`started`, `succeeded`, `failed`, `interrupted`; `annex`/`bundle_created`, `bundle_downloaded`, `vm_bundle_downloaded`, `requests_closed`, `shutdown`; `terminal`/`bash` or the tool id; `runs`/`deleted`; `projects`/`deleted`. Browser: `examples`, `notebooks`, `dag_viewer`/`opened` (once per page visit or graph shown) |
+| `studio_chat_friction` | `event`, `kind` | `stopped` from the proxied `session/<id>/abort` path. Browser: `turn_error` (`kind` = the engine error's class name, Stop's `MessageAbortedError` excluded), `resend` (the same prompt again within 5 minutes; the text stays in the browser) |
+| `studio_chat_sessions` | `user_messages` (`1`, `2-5`, `6+`) | prompts per session, from the proxied `session/<id>/prompt_async` path (`chat_session_turns`) |
+
+The proxy counts by path only. It still never reads an OpenCode payload.
+
 ## 5. Cost
 
 The plugin exports `opencode.cost.usage`, and for us it will be close to
