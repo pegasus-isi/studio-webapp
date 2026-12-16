@@ -441,3 +441,9 @@ with `apptainer inspect <sif>` before referencing it from a workflow.
 ## Tooling available here
 
 - **Pegasus, HTCondor and Apptainer** are installed and on `PATH`.
+- **micromamba and `studio-env`** are for the user's own notebook environments.
+  `studio-env create <name> python=3.11 <packages>` makes a conda-forge env under
+  `~/micromamba` and registers it as a JupyterLab kernel (`studio-env --help`).
+  Use them when the user asks for an environment or a kernel. They are not a way
+  to check a workflow step: steps run in the Apptainer image (see "Python
+  packages" above), never in an env made here.
