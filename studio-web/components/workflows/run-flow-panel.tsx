@@ -25,6 +25,12 @@ import type {
 import * as api from "@/lib/api/client";
 import { apiUrl } from "@/lib/urls";
 import { siteChoices, type SiteChoice } from "@/lib/vocabulary";
+import {
+  PLACEMENT_SITES,
+  offersMorePlaces,
+  runSiteLayout,
+  siteToShow,
+} from "@/lib/run-site-layout";
 import { GlossaryTerm } from "@/components/ui/glossary-term";
 import { AppLink } from "@/components/layout/app-link";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
@@ -73,9 +79,6 @@ const PLACEMENTS: { value: Placement; label: string; detail: string; setup?: boo
     setup: true,
   },
 ];
-
-/** The hosted sites whose jobs the placement choice routes (run_placement.HOSTED_SITES). */
-const PLACEMENT_SITES = ["compute", "condorpool"];
 
 interface Props {
   projectId: string;
@@ -245,7 +248,8 @@ export function RunFlowPanel({
         : null,
     [flow?.submitted_at]
   );
-  const provisioning = useProvisioningStatus().data;
+  const provisioningQuery = useProvisioningStatus();
+  const provisioning = provisioningQuery.data;
   const hosted = provisioning?.deployment === "hosted";
   const annexName = provisioning?.annex?.name ?? "";
   // The old Resources switch wrote a standing annex-only row (#564); while
@@ -339,23 +343,31 @@ export function RunFlowPanel({
       ),
     [sites, hosted, chosenSite]
   );
+  // Nothing is chosen until both the project's sites and the deployment are
+  // known: the fallback choices drawn before then were clickable and saved
+  // the wrong site (#732).
+  const layout = runSiteLayout({
+    paramsLoaded: params !== undefined,
+    provisioningSettled: !provisioningQuery.isPending,
+    hosted,
+    primarySites,
+    sites,
+  });
+  const siteLoading = layout.kind === "loading";
   // The workflow's own choice, from its pegasus.properties.
   const qc = useQueryClient();
   const placementKey = ["placement", projectId, chosenSite];
   const placementQuery = useQuery({
     queryKey: placementKey,
     queryFn: () => api.getPlacement(projectId, chosenSite),
-    enabled: hosted && PLACEMENT_SITES.includes(chosenSite),
+    enabled: !siteLoading && hosted && PLACEMENT_SITES.includes(chosenSite),
     staleTime: 10_000,
   });
   const placementState = placementQuery.data;
   const placement: Placement = placementState?.placement ?? "elsewhere";
   const placementForeign = placementState?.foreign ?? null;
-  const placesMachines = hosted && PLACEMENT_SITES.includes(chosenSite);
-  const poolSite =
-    hosted && primarySites.length === 1 && PLACEMENT_SITES.includes(primarySites[0].value)
-      ? primarySites[0]
-      : null;
+  const placesMachines = !siteLoading && hosted && PLACEMENT_SITES.includes(chosenSite);
+  const poolSite = layout.kind === "pool" ? layout.site : null;
   // The site travels with the choice: a placement card can be clicked while
   // "More places" has another site selected, and the save must go to the
   // pool site the card stands for, not to whatever was chosen before.
@@ -418,6 +430,21 @@ export function RunFlowPanel({
     },
     [onChange, siteParams]
   );
+  // Only the places that apply are shown (#743): on hosted the two cards, under
+  // Open OnDemand the administrator's cluster. A saved site the panel does not
+  // show (a leftover `local` or `condorpool`) would be what Run uses while
+  // nothing on screen says so, so it moves to one that is shown.
+  const morePlaces = offersMorePlaces(layout, provisioning?.deployment);
+  const moveTo = siteToShow({
+    layout,
+    deployment: provisioning?.deployment,
+    chosen: chosenSite,
+    primarySites,
+    defaultSite,
+  });
+  useEffect(() => {
+    if (moveTo) chooseSite(moveTo);
+  }, [moveTo, chooseSite]);
   const missing = useMemo(
     () => missingRequired(genParams, values),
     [genParams, values]
@@ -647,6 +674,7 @@ export function RunFlowPanel({
   }, [projectId, attach]);
 
   const handleRun = async () => {
+    if (siteLoading) return;
     setStarting(true);
     setStartError(null);
     setLogLines([]);
@@ -793,7 +821,7 @@ export function RunFlowPanel({
                 the administrator's and Resources asks only for the user's
                 allocation; on hosted, Resources connects nodes from an
                 allocation the user already has. */}
-            {!poolSite && (
+            {layout.kind === "list" && (
               <AppLink
                 href="/provisioning#compute"
                 className="ml-auto text-xs font-medium normal-case tracking-normal text-pegasus-700 hover:underline dark:text-pegasus-300"
@@ -802,7 +830,20 @@ export function RunFlowPanel({
               </AppLink>
             )}
           </legend>
-          {poolSite ? (
+          {siteLoading ? (
+            // Holds the hosted card's height so Run does not move when the
+            // real choices arrive, and offers nothing to click meanwhile.
+            <div className="mt-2 space-y-2" aria-busy="true">
+              <p className="sr-only">Loading where this can run…</p>
+              {[0, 1].map((i) => (
+                <div
+                  key={i}
+                  aria-hidden="true"
+                  className={`animate-pulse rounded-xl border border-line bg-base ${i === 0 ? "h-[3.9rem]" : "h-[5.75rem]"}`}
+                />
+              ))}
+            </div>
+          ) : poolSite ? (
             // Hosted, with Studio's pool the only main site: picking the site
             // is not a choice, so the question is only whose machines. Two
             // headings for one decision ("Where it runs", then "On which
@@ -895,7 +936,7 @@ export function RunFlowPanel({
             )}
             </div>
           )}
-          {advancedSites.length > 0 && (
+          {morePlaces && advancedSites.length > 0 && (
             <details className="mt-2" open={chosenIsAdvanced || undefined}>
               <summary className="cursor-pointer text-xs font-medium text-fgmuted hover:text-fg">
                 More places <span className="tabular-nums">({advancedSites.length})</span>
@@ -933,7 +974,7 @@ export function RunFlowPanel({
             a changed setting (Settings start collapsed) or the GPU note. With
             every default left, the one row left would repeat the choice
             selected just above it (2026-11 feedback). */}
-        {!running && summary.length > 1 && (
+        {!running && !siteLoading && summary.length > 1 && (
           <div className="mt-5 rounded-xl border border-line bg-base p-4">
             <p className="text-2xs font-semibold uppercase tracking-wider text-fgsubtle">
               What will happen
@@ -982,7 +1023,7 @@ export function RunFlowPanel({
           <button
             onClick={handleRun}
             disabled={
-              running || starting || missing.length > 0 || chosenNeeds.length > 0
+              running || starting || siteLoading || missing.length > 0 || chosenNeeds.length > 0
             }
             className="rounded-md bg-pegasus-600 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-pegasus-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
