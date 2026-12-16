@@ -215,7 +215,7 @@ studio-env list | studio-env remove rdkit
 micromamba is a single static binary with no Python of its own, and it is only
 hooked into interactive shells, so the image keeps one Python on `PATH` (the
 reason Miniforge was removed). Environments, the package cache and kernelspecs
-all live under `$HOME` (`MAMBA_ROOT_PREFIX=~/micromamba`), so they persist
+all live under `$HOME` (micromamba's default root, `~/.local/share/mamba`), so they persist
 across restarts and count against the home volume. A plain `micromamba create`
 works too; `studio-env register <name>` adds its kernel afterwards. These
 environments are for notebooks and the terminal only: workflow jobs run in

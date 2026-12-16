@@ -421,7 +421,7 @@ RUN printf '%s\n' \
 # `micromamba activate` hook; supervisord's programs never see it.
 #
 # Environments, package cache and kernelspecs all live under $HOME
-# (MAMBA_ROOT_PREFIX defaults to ~/micromamba): the only place the injected UID
+# (micromamba's default root, ~/.local/share/mamba): the only place the injected UID
 # can write and the only place that survives a restart. `studio-env` wraps
 # create + kernel registration so a new env shows up in the JupyterLab launcher.
 #
