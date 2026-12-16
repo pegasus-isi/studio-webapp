@@ -444,6 +444,11 @@ details matter off the hosted path, and are handled:
 - The JVM takes `user.home` from passwd, so `JAVA_TOOL_OPTIONS=-Duser.home`
   points the planner at Studio's `~/.pegasusrc` (#489); the entrypoint sets it
   too wherever passwd's home is not `$HOME`.
+- A uid with no passwd entry at all (`docker run -u 501:20`, which is what
+  `local-test-instance.sh` does on a Mac) gets one at startup through
+  nss_wrapper, with `$HOME` as its home. Without it Hadoop's login fails with
+  "invalid null input: name" and no `SparkContext` can start in the class
+  kernel. Uids that already resolve (sssd, the image's uid 1000) are untouched.
 
 The separate OSPool (OSG) capacity panel is configurable via `STUDIO_OSPOOL_CM`
 (empty disables it) and `STUDIO_OSPOOL_OWNER`.
