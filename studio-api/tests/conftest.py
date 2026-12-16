@@ -51,6 +51,26 @@ def _change_tracking_off(request, monkeypatch):
     monkeypatch.setenv("STUDIO_CHANGE_TRACKING", "0")
 
 
+@pytest.fixture(autouse=True)
+def _no_host_jupyter_kernels(monkeypatch, tmp_path_factory):
+    """Keep the host's Jupyter kernels and default kernel out of every test.
+
+    services/workflow_kernel.py picks the interpreter a generator runs on from
+    JupyterLab's default kernel and the kernelspecs on disk. Run inside a class
+    image (CLASS_ENV=1, default kernel student-kernel), or on a laptop with its
+    own ~/.jupyter, every generate test would silently start a different Python.
+    The kernel tests build their own dirs on top of these.
+    """
+    import services.workflow_kernel as wk
+
+    root = tmp_path_factory.mktemp("jupyter")
+    monkeypatch.setattr(wk, "SYSTEM_CONFIG_DIRS", [])
+    monkeypatch.setattr(wk, "SYSTEM_DATA_DIRS", [])
+    monkeypatch.setenv("JUPYTER_CONFIG_DIR", str(root / "config"))
+    monkeypatch.setenv("JUPYTER_DATA_DIR", str(root / "data"))
+    monkeypatch.delenv("JUPYTER_PATH", raising=False)
+
+
 @pytest.fixture
 def tmp_db(tmp_path):
     """Create a temporary SQLite database path."""

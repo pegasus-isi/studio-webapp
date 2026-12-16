@@ -56,8 +56,13 @@ SYSTEM_KERNEL = "python3"
 #: so tests can point them at a tmp dir.
 SYSTEM_CONFIG_DIRS: list[str] = ["/usr/local/etc/jupyter", "/etc/jupyter"]
 
-#: System-wide Jupyter data dirs (each holds ``kernels/``), after the user's.
-SYSTEM_DATA_DIRS: list[str] = ["/usr/local/share/jupyter", "/usr/share/jupyter"]
+#: Jupyter data dirs (each holds ``kernels/``) after the user's: this
+#: interpreter's prefix, then system-wide, in jupyter_core.paths' order.
+SYSTEM_DATA_DIRS: list[str] = [
+    os.path.join(sys.prefix, "share", "jupyter"),
+    "/usr/local/share/jupyter",
+    "/usr/share/jupyter",
+]
 
 
 class KernelError(Exception):
@@ -101,7 +106,6 @@ def _kernel_dirs() -> list[str]:
         os.environ.get("JUPYTER_DATA_DIR")
         or str(Path.home() / ".local" / "share" / "jupyter")
     )
-    dirs.append(os.path.join(sys.prefix, "share", "jupyter"))
     dirs.extend(SYSTEM_DATA_DIRS)
     seen: set[str] = set()
     out = []
