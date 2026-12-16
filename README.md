@@ -200,6 +200,27 @@ same-origin proxy — `studio-api` `/api/pegasus-bot` forwards `search`/`feedbac
 to `PEGASUS_BOT_SERVER_URL` from inside the pod. Set `PEGASUS_BOT_CLIENT_URL`
 to bypass the proxy if the server is directly browser-reachable.
 
+### User environments (micromamba)
+
+Users can make their own conda-forge environments from a JupyterLab terminal
+and get them as notebook kernels:
+
+```sh
+studio-env create rdkit python=3.11 rdkit   # env + "Python (rdkit)" kernel
+studio-env create myenv -f environment.yml
+micromamba activate rdkit                   # use it in the terminal
+studio-env list | studio-env remove rdkit
+```
+
+micromamba is a single static binary with no Python of its own, and it is only
+hooked into interactive shells, so the image keeps one Python on `PATH` (the
+reason Miniforge was removed). Environments, the package cache and kernelspecs
+all live under `$HOME` (`MAMBA_ROOT_PREFIX=~/micromamba`), so they persist
+across restarts and count against the home volume. A plain `micromamba create`
+works too; `studio-env register <name>` adds its kernel afterwards. These
+environments are for notebooks and the terminal only: workflow jobs run in
+their Apptainer image and do not see them.
+
 ## Configuration
 
 > **LLM providers and API keys are configured in the Settings UI, not here.**
