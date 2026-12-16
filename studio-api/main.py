@@ -121,9 +121,12 @@ async def _reconcile_installed_tools() -> None:
 
         log.info("reconcile_reinstalling", tool_id=tool_id, binary=binary)
         try:
-            # Use npm global prefix from env (set in Dockerfile to /opt/npm-global)
+            # The prefix the installer uses: the image's /opt/npm-global is
+            # root-owned (#639), so this is ~/.npm-global for the pod's uid.
+            from services.tool_env import npm_prefix as _npm_prefix
+
             reconcile_env = os.environ.copy()
-            npm_prefix = os.environ.get("NPM_CONFIG_PREFIX", "/opt/npm-global")
+            npm_prefix = _npm_prefix()
             reconcile_env["NPM_CONFIG_PREFIX"] = npm_prefix
             npm_bin = os.path.join(npm_prefix, "bin")
             if npm_bin not in reconcile_env.get("PATH", ""):

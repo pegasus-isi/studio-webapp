@@ -18,8 +18,12 @@ WORKDIR /build
 # where egress is restricted or flaky the build then hangs after printing its
 # route table (#500).
 ENV NEXT_TELEMETRY_DISABLED=1
-COPY studio-web/package.json studio-web/package-lock.json* ./
-RUN npm ci --ignore-scripts 2>/dev/null || npm install
+# `npm ci` only: it installs exactly package-lock.json or fails. The old
+# `|| npm install` fallback re-resolved every range whenever ci failed, so a
+# broken or stale lockfile produced a different build instead of an error
+# (#639 INF-8).
+COPY studio-web/package.json studio-web/package-lock.json ./
+RUN npm ci --ignore-scripts
 
 COPY studio-web/ ./
 RUN npm run build
@@ -195,16 +199,23 @@ RUN rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED && \
 # :develop with nothing in the build to say so (#749, #751). Bump it on
 # purpose, and keep ood-app/studio-el9.def on the same version
 # (tests/test_jupyterlab_pin.py checks both).
+#
+# The rest are pinned for the same reason (#639 INF-5): `notebook` has to match
+# the JupyterLab minor (7.6.x for 4.6), and an unpinned rebuild would have taken
+# 7.7, built for 4.7. These are what pip resolves beside jupyterlab 4.6.7 on
+# 2026-12-16, for both this image's Python 3.13 and the OOD image's 3.12.
+# Bump them together, on purpose; tests/test_image_pins.py keeps the two lists
+# identical.
 RUN python3 -m pip install --no-cache-dir \
     jupyterlab==4.6.7 \
-    jupyterlab-git \
-    notebook \
-    ipykernel \
-    numpy \
-    pandas \
-    matplotlib \
-    scipy \
-    pypdf
+    jupyterlab-git==0.55.0 \
+    notebook==7.6.6 \
+    ipykernel==7.4.0 \
+    numpy==2.5.5 \
+    pandas==3.1.2 \
+    matplotlib==3.11.2 \
+    scipy==1.18.1 \
+    pypdf==7.4.0
 
 # Defensive: ensure no RTC/collaboration/awareness/document packages slipped in
 # transitively — they drive the 403 collaboration-room loop behind the proxy.
@@ -232,13 +243,13 @@ RUN THEME="$(jupyter lab path | awk -F': *' '/Application directory/{print $2}')
     && cat /opt/pegasus-ai/jupyter/studio-overrides.css >> "$THEME"
 
 # ---- supervisord (process supervisor) ----
-RUN pip install --no-cache-dir supervisor
+RUN pip install --no-cache-dir supervisor==4.3.0
 
 # ---- HTCondor + Pegasus WMS (amd64 DEB packages) ----
 # Native DEB packages provide full daemon support (condor_master) and the
-# Pegasus planner (pegasus-plan). The image is built for linux/amd64 (see the
-# Makefile); HTCondor publishes no arm64 DEB, so other arches are unsupported
-# here.
+# Pegasus planner (pegasus-plan). The image is built for linux/amd64
+# (`docker build --platform linux/amd64`); HTCondor publishes no arm64 DEB, so
+# other arches are unsupported here.
 #
 # NOTE: we deliberately do NOT install conda/Miniforge. It was previously added
 # only for an arm64 HTCondor fallback, but it shadowed the system python3 with
@@ -312,7 +323,8 @@ RUN series="$(pegasus-version | cut -d. -f1,2)" && \
 # SINGULARITY, image "docker://python:3.11-slim"), so the studio needs a
 # runtime that can pull and execute docker:// images. Apptainer runs rootless
 # via user namespaces, which means the container must be started with
-# --privileged (see the Makefile `run` target).
+# --privileged (local-test-instance.sh does; the hosted spawner profile sets
+# `privileged: true`).
 #
 # --privileged is necessary but not sufficient. Creating a user namespace with
 # UID mappings is also gated on the *host*: Ubuntu 24.04 ships
@@ -381,10 +393,15 @@ RUN install -d /etc/apt/keyrings && \
     node --version
 
 # ---- npm global prefix ----
-# AI tools (Claude Code, OpenCode, Codex CLI, …) are installed on-demand via
-# `npm install -g`.  Use a fixed path under /opt so it is writable by any UID
-# that KubeSpawner injects at runtime (no HOME dependency).
-RUN mkdir -p /opt/npm-global && chmod 777 /opt/npm-global
+# Holds the image-baked `opencode`, and nothing else. Root-owned and not
+# writable by the user (#639 INF-8): it is on PATH ahead of /usr/bin, and it
+# used to be 0777, so any process in the pod could replace the `opencode`
+# binary that supervisord runs as the chat engine. Tools a user installs later
+# (Claude Code, Codex, ...) go to ~/.npm-global, where they also survive a pod
+# restart: /etc/profile.d/10-studio-tools.sh below sets that prefix for
+# terminals, and studio-api's installer picks it whenever this one is not
+# writable (services/tool_env.npm_prefix).
+RUN mkdir -p /opt/npm-global
 ENV NPM_CONFIG_PREFIX=/opt/npm-global
 ENV PATH="/opt/npm-global/bin:${PATH}"
 
@@ -397,11 +414,8 @@ ENV PATH="/opt/npm-global/bin:${PATH}"
 # the two drift. The startup seeding step (main._seed_default_tools) registers
 # it as installed and runs its knowledge adapter on first boot.
 RUN npm install -g opencode-ai@1.18.29 && opencode --version \
-    # opencode's install (as root) creates /opt/npm-global/lib/node_modules
-    # owned root:root 0755 — the earlier `chmod 777` only covered the top dir,
-    # so an unprivileged notebook can't `npm install -g` Codex/Claude into it
-    # (EACCES). Re-open the whole tree so any injected UID can install here.
-    && chmod -R a+rwX /opt/npm-global \
+    # Readable and runnable by the injected uid, writable only by root.
+    && chmod -R a+rX,go-w /opt/npm-global \
     # `opencode --version` creates its scratch dir, os.tmpdir()/opencode, and
     # running it as root leaves /tmp/opencode root:root 0755 in this layer.
     # OpenCode's bash tool tells the model that dir "already exists" and is
@@ -436,9 +450,12 @@ RUN printf '%s\n' \
 # the license-webpack-plugin crash on Node 20. The extension dir ships a
 # .yarnrc.yml (nodeLinker: node-modules) so the federated build resolves.
 COPY jupyter-pegasusai-chat/ /opt/jupyter-pegasusai-chat/
+# --immutable: install exactly the committed yarn.lock, or fail. It used to
+# build against an empty `touch yarn.lock`, so every build re-resolved the
+# whole @jupyterlab tree (#639 INF-5). Regenerate the lockfile with `jlpm
+# install` inside a Studio pod (the same jlpm as here) when package.json changes.
 RUN cd /opt/jupyter-pegasusai-chat \
-    && touch yarn.lock \
-    && jlpm install \
+    && jlpm install --immutable \
     && jlpm build:lib:prod \
     && jupyter labextension build --development True . \
     && EXTDIR="$(python3 -c 'import sys, os; print(os.path.join(sys.prefix, "share", "jupyter", "labextensions", "jupyter-pegasusai-chat"))')" \

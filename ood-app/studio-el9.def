@@ -149,16 +149,17 @@ ln -sf /usr/bin/python3.12 /usr/local/bin/python
 # jupyter-ai is intentionally NOT installed — see ../Dockerfile for why
 # (its RTC frontend extensions 403-loop behind a reverse proxy).
 # jupyterlab is pinned to the same version as ../Dockerfile, see there (#751).
+# The rest are pinned to the same versions as ../Dockerfile too (#639).
 python3.12 -m pip install --no-cache-dir \
-    "jupyterlab==4.6.7" \
-    jupyterlab-git \
-    notebook \
-    ipykernel \
-    numpy \
-    pandas \
-    matplotlib \
-    scipy \
-    pypdf
+    jupyterlab==4.6.7 \
+    jupyterlab-git==0.55.0 \
+    notebook==7.6.6 \
+    ipykernel==7.4.0 \
+    numpy==2.5.5 \
+    pandas==3.1.2 \
+    matplotlib==3.11.2 \
+    scipy==1.18.1 \
+    pypdf==7.4.0
 
 # Defensive: strip any RTC/collaboration packages that slipped in
 # transitively — same rationale as the Dockerfile.
@@ -172,7 +173,7 @@ install -Dm644 /opt/build/docker/jupyter/jupyter_server_config.py \
     /etc/jupyter/jupyter_server_config.py
 
 # ---- supervisord ----
-python3.12 -m pip install --no-cache-dir supervisor
+python3.12 -m pip install --no-cache-dir supervisor==4.3.0
 install -Dm644 /opt/build/docker/supervisor/supervisord.conf \
     /etc/supervisor/supervisord.conf
 mkdir -p /etc/supervisor/scripts
@@ -228,16 +229,17 @@ node --version
 
 # ---- npm global prefix ----
 # AI tools (Claude Code, OpenCode, Codex CLI, …) install on-demand via
-# `npm install -g`. Fixed path under /opt, writable by any uid.
+# Holds the image-baked opencode only, root-owned like ../Dockerfile's (#639).
+# User installs go to ~/.npm-global (profile.d below; studio-api's
+# services/tool_env.npm_prefix).
 mkdir -p /opt/npm-global
-chmod 777 /opt/npm-global
 export NPM_CONFIG_PREFIX=/opt/npm-global
 export PATH="/opt/npm-global/bin:${PATH}"
 
 # ---- default AI tools ----
 npm install -g opencode-ai@1.18.8
 opencode --version
-chmod -R a+rwX /opt/npm-global
+chmod -R a+rX,go-w /opt/npm-global
 npm cache clean --force
 
 # ---- interactive shell env for on-demand AI tools ----
@@ -252,7 +254,7 @@ cat /etc/profile.d/10-studio-tools.sh >> /etc/bashrc
 
 # ---- PegasusAI Chat JupyterLab extension ----
 cd /opt/jupyter-pegasusai-chat
-touch yarn.lock
+# The committed yarn.lock, installed exactly (--immutable), as ../Dockerfile.
 # `jlpm install` has intermittently segfaulted here during Yarn's Fetch step
 # (SIGSEGV, exit 139) on some build hosts — not root-caused; not
 # environment/QEMU/noexec/cgroup-limit related (see build notes). Capping
@@ -262,7 +264,7 @@ touch yarn.lock
 # kills the whole build.
 export YARN_NETWORK_CONCURRENCY=4
 for attempt in 1 2 3; do
-    if jlpm install; then
+    if jlpm install --immutable; then
         break
     fi
     echo "[build] jlpm install failed (attempt ${attempt}/3), retrying..." >&2
