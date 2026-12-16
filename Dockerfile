@@ -445,6 +445,53 @@ RUN chmod 0644 /etc/conda/.condarc /etc/profile.d/20-micromamba.sh && \
     # still the only python on the image PATH.
     test "$(command -v python3)" = /usr/bin/python3
 
+# ---- Class environment (optional, CLASS_ENV=1) ----
+# The COSC 426/526 PySpark environment (docker/envs/student-env.yml), baked in
+# so a class pod needs no setup step. Off by default: it adds about 1.2 GB, and
+# this image is also what every production pod pulls.
+#
+# It lives in /opt/envs/student-env, not under $HOME: the image cannot write
+# into a home volume that is mounted at run time. Root owns it, so `%pip
+# install` from the class kernel falls back to a user install in
+# ~/.local/lib/python3.12, which only this env's Python reads and which
+# persists. For anything bigger, users make their own env with studio-env.
+#
+# The kernel runs the env's python without activation, so the kernelspec
+# carries what activation and the old Jetstream setup provided: the env's bin
+# first on PATH, JAVA_HOME at the env's JDK (openjdk's activate.d sets the
+# same), SPARK_HOME for findspark, and PYSPARK_PYTHON so Spark's Python
+# workers run this env's python instead of /usr/bin/python3, which has no
+# pyspark. The kernel is JupyterLab's default for new notebooks; a notebook
+# whose metadata names another kernel still opens with that kernel.
+ARG CLASS_ENV=0
+COPY docker/envs/student-env.yml /opt/pegasus-ai/envs/student-env.yml
+RUN if [ "$CLASS_ENV" = "1" ]; then \
+      P=/opt/envs/student-env && \
+      MAMBA_ROOT_PREFIX=/tmp/mamba-build micromamba create -y -q -p "$P" \
+          -f /opt/pegasus-ai/envs/student-env.yml && \
+      rm -rf /tmp/mamba-build && \
+      SPARK_HOME="$(echo "$P"/lib/python3.12/site-packages/pyspark)" && \
+      test -d "$SPARK_HOME" && test -x "$P/lib/jvm/bin/java" && \
+      "$P/bin/python" -m ipykernel install --prefix /usr/local \
+          --name student-kernel \
+          --display-name "COSC 426/526 Student Kernel" \
+          --env PATH "$P/bin:$PATH" \
+          --env CONDA_PREFIX "$P" \
+          --env JAVA_HOME "$P/lib/jvm" \
+          --env SPARK_HOME "$SPARK_HOME" \
+          --env PYSPARK_PYTHON "$P/bin/python" \
+          --env PYSPARK_DRIVER_PYTHON "$P/bin/python" && \
+      # Beside the .py, not in jupyter_server_config.d/: the server reads that
+      # directory for extension settings only, so a default set there is ignored.
+      test ! -e /etc/jupyter/jupyter_server_config.json && \
+      printf '%s\n' '{"MappingKernelManager": {"default_kernel_name": "student-kernel"}}' \
+          > /etc/jupyter/jupyter_server_config.json && \
+      "$P/bin/python" -c "import pyspark, findspark, sklearn, scipy, numpy, matplotlib, pandas" && \
+      test "$(command -v python3)" = /usr/bin/python3 ; \
+    else \
+      echo "[build] class environment skipped (CLASS_ENV=0)" ; \
+    fi
+
 # ---- PegasusAI Chat JupyterLab extension ----
 # Docks the studio /chat panel inside JupyterLab (iframe; URL derived from the
 # per-user base path). Built with the bundled jlpm; --development True avoids
