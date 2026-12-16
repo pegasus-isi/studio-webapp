@@ -27,10 +27,28 @@ die() { echo "studio-env: $*" >&2; exit 1; }
 # notebook's `!micromamba create`, a script, or the assistant's commands: they
 # would make envs in micromamba's default while studio-env looked elsewhere,
 # and `register` could not find them.
+#
+# The answer is JSON, so read it as JSON, with the image's python (always at
+# /usr/bin/python3). micromamba 2.x calls the root "base environment";
+# "root_prefix" is accepted too. Anything else is an error, not a guess.
 if [ -z "${MAMBA_ROOT_PREFIX:-}" ]; then
-    MAMBA_ROOT_PREFIX="$(micromamba info --json 2>/dev/null \
-        | sed -n 's/^ *"base environment": "\(.*\)",\{0,1\}$/\1/p')"
-    [ -n "$MAMBA_ROOT_PREFIX" ] || die "could not ask micromamba for its root prefix"
+    info="$(micromamba info --json 2>/dev/null)" \
+        || die "could not ask micromamba for its root prefix ('micromamba info --json' failed)"
+    # On failure the python's message (stderr) is what lands in the variable.
+    MAMBA_ROOT_PREFIX="$(printf '%s' "$info" | /usr/bin/python3 -c '
+import json, sys
+try:
+    info = json.load(sys.stdin)
+except ValueError:
+    sys.exit("its output is not JSON")
+for key in ("base environment", "root_prefix"):
+    value = info.get(key) if isinstance(info, dict) else None
+    if isinstance(value, str) and value:
+        print(value)
+        sys.exit(0)
+sys.exit("its output has no \"base environment\" or \"root_prefix\"")
+' 2>&1)" || die "could not ask micromamba for its root prefix: 'micromamba info --json': ${MAMBA_ROOT_PREFIX}"
+    unset info
 fi
 export MAMBA_ROOT_PREFIX
 
