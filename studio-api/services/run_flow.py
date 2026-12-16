@@ -187,6 +187,22 @@ _RULES: dict[str, list[tuple[re.Pattern[str], str, str]]] = {
             "is wrong.",
         ),
         (
+            # Fakeroot builds need user namespaces, which an unprivileged
+            # container (a local Docker stack, some clusters) does not allow;
+            # the log says only "FATAL: ... no user namespace available".
+            # Nothing in the definition is wrong, and retrying cannot help.
+            re.compile(
+                r"no user namespace available|unshare(?:\(\))?.*Operation not permitted",
+                re.M,
+            ),
+            "This workspace can't build software environments: the container "
+            "Studio runs in doesn't allow the user namespaces the build needs.",
+            "Build the image on a machine that can (`apptainer build <name>.sif "
+            "<definition>.def`) and put the .sif next to the definition file; "
+            "Studio uses it instead of rebuilding. Nothing in your definition "
+            "is wrong.",
+        ),
+        (
             re.compile(r"No space left on device", re.M),
             "The workspace ran out of disk space while building the software "
             "environment.",

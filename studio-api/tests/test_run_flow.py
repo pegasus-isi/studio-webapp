@@ -42,6 +42,19 @@ def test_classify_explains_the_glibc_trap_without_blaming_the_definition():
     assert "Nothing in your own setup steps" in action
 
 
+def test_classify_explains_a_build_without_user_namespaces():
+    # Verbatim from a Docker Desktop stack (unprivileged container).
+    cause, action = rf.classify(
+        "build",
+        "$ apptainer build --force --ignore-fakeroot-command --fakeroot ...\n"
+        "INFO:    /etc/subuid mapping can be ignored with --ignore-subuid\n"
+        "FATAL:   /etc/subuid mapping found but no user namespace available for fakeroot\n"
+        "Build failed (exit 255).",
+    )
+    assert "user namespaces" in cause
+    assert ".sif next to the definition" in action
+
+
 def test_classify_is_scoped_per_stage():
     # "already running" is a submit concern. The same text under generate must
     # not borrow submit's advice — this cross-talk is exactly what the
