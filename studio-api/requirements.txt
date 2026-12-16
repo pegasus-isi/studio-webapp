@@ -1,11 +1,16 @@
-fastapi>=0.115.0
-uvicorn[standard]>=0.32.0
-aiosqlite>=0.20.0
-httpx>=0.27.0
-aiofiles>=24.1.0
-structlog>=24.4.0
-pyyaml>=6.0
-websockets>=13.0
-pydantic>=2.9.0
-python-multipart>=0.0.9
-cryptography>=43.0.0  # at-rest encryption of stored secrets (S7)
+# Pinned exactly to the versions in the production image (v0.2.1, 2026-12-16).
+# With bare >= floors every image build took whatever was newest that day, so
+# two builds of the same commit could behave differently and a breaking
+# release reached users with no change in this repo (INF-5, #639; JupyterLab
+# 4.7 did exactly that in #749). Bump these on purpose, in their own PR.
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
+aiosqlite==0.22.1
+httpx==0.29.0
+aiofiles==25.1.0
+structlog==26.1.0
+pyyaml==6.0.4
+websockets==17.4
+pydantic==2.14.4
+python-multipart==0.0.34
+cryptography==43.0.0  # at-rest encryption of stored secrets (S7)
