@@ -226,7 +226,8 @@ Run form's option discovery start a project's `workflow.py` on a Jupyter kernel
 rather than always on the image's `python3`, so a script that imports something
 from an env behaves as it does in a notebook:
 
-1. the kernel named in the project's `.studio-kernel` file (one line, e.g.
+1. the kernel chosen under **Python environment** in the project's Run form,
+   which writes it to the project's `.studio-kernel` file (one line, e.g.
    `student-kernel`, `rdkit`, or `python3` for the image's own Python);
 2. otherwise JupyterLab's default kernel (`student-kernel` in a class image,
    unset elsewhere);
