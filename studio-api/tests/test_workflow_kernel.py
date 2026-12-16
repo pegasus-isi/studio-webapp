@@ -312,3 +312,75 @@ def test_introspection_runs_on_the_projects_kernel(tmp_path):
 
     schema = asyncio.run(introspect_generator(str(project)))
     assert [p["dest"] for p in schema["params"]] == ["clusters"], schema
+
+
+# --- the Run form's picker -------------------------------------------------
+
+
+def _one_project(monkeypatch, project_dir: str) -> None:
+    import routers.workflows as wf
+
+    async def _projects(ws=None):
+        return [{
+            "project_id": "proj", "project_dir": project_dir,
+            "has_generator": True, "generator_file": "workflow_generator.py",
+        }]
+
+    monkeypatch.setattr(wf, "discover_projects_async", _projects)
+
+
+def test_the_picker_lists_usable_python_kernels(client, monkeypatch, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    _kernel("envtest", _fake_env(tmp_path, "envtest"))
+    _kernel("gone", str(tmp_path / "nope" / "python"))
+    _kernel("ir", "/usr/bin/R", language="R")
+    _one_project(monkeypatch, str(project))
+
+    state = client.get("/api/workflows/projects/proj/kernel").json()
+    assert [k["name"] for k in state["kernels"]] == ["python3", "envtest"]
+    assert state["kernel"] is None
+    assert state["effective"]["kernel"] == "python3"
+    assert state["default"]["kernel"] == "python3"
+
+
+def test_choosing_a_kernel_writes_the_project_file(client, monkeypatch, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    _kernel("envtest", _fake_env(tmp_path, "envtest"))
+    _one_project(monkeypatch, str(project))
+
+    state = client.put("/api/workflows/projects/proj/kernel",
+                       json={"kernel": "envtest"}).json()
+    assert state["kernel"] == "envtest"
+    assert state["effective"] == {
+        "kernel": "envtest", "display_name": "Python (envtest)", "source": "project",
+    }
+    assert wk.project_kernel_name(str(project)) == "envtest"
+
+    # null goes back to following JupyterLab's default.
+    state = client.put("/api/workflows/projects/proj/kernel", json={"kernel": None}).json()
+    assert state["kernel"] is None
+    assert not (project / ".studio-kernel").exists()
+
+
+def test_an_unknown_kernel_is_refused(client, monkeypatch, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    _one_project(monkeypatch, str(project))
+
+    resp = client.put("/api/workflows/projects/proj/kernel", json={"kernel": "ghost"})
+    assert resp.status_code == 400
+    assert not (project / ".studio-kernel").exists()
+
+
+def test_the_picker_reports_a_broken_project_choice(client, monkeypatch, tmp_path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".studio-kernel").write_text("ghost\n")
+    _one_project(monkeypatch, str(project))
+
+    state = client.get("/api/workflows/projects/proj/kernel").json()
+    assert state["kernel"] == "ghost"
+    assert state["effective"] is None
+    assert "'ghost', which is not installed" in state["error"]

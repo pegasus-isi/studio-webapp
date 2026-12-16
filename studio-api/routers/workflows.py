@@ -381,6 +381,72 @@ async def get_project_params(project_id: str) -> dict:
     }
 
 
+class KernelRequest(BaseModel):
+    """The kernel a project's workflow script runs on; null follows the default."""
+
+    kernel: str | None = None
+
+
+def _kernel_state(project_dir: str) -> dict:
+    from services import workflow_kernel as wk
+
+    default = wk.default_runtime()
+    state: dict = {
+        "kernel": wk.project_kernel_name(project_dir),
+        "default": {"kernel": default.kernel, "display_name": default.display_name
+                    or default.kernel},
+        "kernels": wk.python_kernels(),
+        "error": None,
+    }
+    try:
+        rt = wk.resolve(project_dir)
+        state["effective"] = {
+            "kernel": rt.kernel, "display_name": rt.display_name or rt.kernel,
+            "source": rt.source,
+        }
+    except wk.KernelError as e:
+        state["effective"] = None
+        state["error"] = str(e)
+    return state
+
+
+@router.get("/projects/{project_id}/kernel")
+async def get_project_kernel(project_id: str) -> dict:
+    """Which kernel the project's workflow script runs on, and the choices.
+
+    The Run form's "Python environment" picker. See services/workflow_kernel.py
+    for the resolution order.
+    """
+    projects = await discover_projects_async()
+    proj = next((p for p in projects if p["project_id"] == project_id), None)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project not found: {project_id}")
+    return _kernel_state(proj["project_dir"])
+
+
+@router.put("/projects/{project_id}/kernel")
+async def set_project_kernel(project_id: str, req: KernelRequest) -> dict:
+    """Set (or, with null, clear) the project's .studio-kernel."""
+    from services import workflow_kernel as wk
+
+    projects = await discover_projects_async()
+    proj = next((p for p in projects if p["project_id"] == project_id), None)
+    if not proj:
+        raise HTTPException(status_code=404, detail=f"Project not found: {project_id}")
+    if req.kernel is not None and req.kernel not in {
+        k["name"] for k in wk.python_kernels()
+    }:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No usable Python kernel named '{req.kernel}' is installed",
+        )
+    project_dir = proj["project_dir"]
+    with window_safely([project_dir], actor="user", actor_source="explicit"):
+        wk.set_project_kernel(project_dir, req.kernel)
+    log.info("workflow_kernel_set", project_id=project_id, kernel=req.kernel)
+    return _kernel_state(project_dir)
+
+
 @router.post("/projects/{project_id}/generate")
 async def generate_workflow(
     project_id: str, req: GenerateRequest = GenerateRequest()
