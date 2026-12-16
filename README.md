@@ -221,6 +221,26 @@ works too; `studio-env register <name>` adds its kernel afterwards. These
 environments are for notebooks and the terminal only: workflow jobs run in
 their Apptainer image and do not see them.
 
+#### Class environment (COSC 426/526)
+
+```sh
+docker build --platform linux/amd64 --build-arg CLASS_ENV=1 -t studio-webapp:class .
+```
+
+bakes the course's PySpark environment (`docker/envs/student-env.yml`: Python
+3.12, PySpark 4.1.0, Java 17, findspark, numpy, pandas, scipy, scikit-learn,
+matplotlib) into `/opt/envs/student-env`. It adds the "COSC 426/526 Student
+Kernel" (`student-kernel`) and makes it JupyterLab's default for new notebooks,
+with `JAVA_HOME`, `SPARK_HOME` and `PYSPARK_PYTHON` already set, so
+`SparkContext.getOrCreate()` works with no setup. It adds about 1.2 GB, which is
+why it is off by default.
+
+A notebook whose metadata names another kernel (most say `python3`) still opens
+with that kernel, so set course notebooks' `metadata.kernelspec.name` to
+`student-kernel` before handing them out. `%pip install` from the class kernel
+installs into `~/.local/lib/python3.12` (restart the kernel to import it); for
+anything bigger, make a separate environment with `studio-env`.
+
 ## Configuration
 
 > **LLM providers and API keys are configured in the Settings UI, not here.**
