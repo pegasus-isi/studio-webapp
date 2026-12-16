@@ -405,14 +405,23 @@ async def generate_workflow(
 
         params = (await introspect_generator(project_dir)).get("params") or []
         args = sync_site_arg(args, params, req.site)
-    cmd = ["python3", generator_file, *args]
+    # The project's kernel, as a notebook in it would use (.studio-kernel,
+    # else JupyterLab's default), so a generator that imports something from
+    # a user environment runs here too (services/workflow_kernel.py).
+    from services import workflow_kernel
+
+    try:
+        runtime = workflow_kernel.resolve(project_dir)
+    except workflow_kernel.KernelError as e:
+        return {"status": "error", "output": str(e)}
+    cmd = [runtime.python, generator_file, *args]
 
     # Same environment as the one-button Run flow gives the generator, so the
     # Advanced "Generate" verb is not the one path where a workflow's API keys
     # are missing (services/workflow_secrets.py).
     from services import workflow_secrets
 
-    env = await workflow_secrets.subprocess_env()
+    env = await workflow_secrets.subprocess_env(runtime.env)
 
     try:
         # The generator writes the catalogs in the project as the user asked;
@@ -431,15 +440,17 @@ async def generate_workflow(
         output = out
         if err:
             output += f"\nstderr:\n{err}"
+        if runtime.source != "system":
+            output = f"{runtime.describe()}\n{output}"
 
         if proc.returncode == 0:
-            log.info("workflow_generated", project_id=project_id)
+            log.info("workflow_generated", project_id=project_id, kernel=runtime.kernel)
             return {"status": "generated", "output": output}
         else:
             return {"status": "error", "output": output}
 
     except FileNotFoundError:
-        return {"status": "error", "output": "python3 not found"}
+        return {"status": "error", "output": f"{runtime.python} not found"}
     except asyncio.TimeoutError:
         return {"status": "error", "output": f"{generator_file} timed out"}
     except Exception as e:
