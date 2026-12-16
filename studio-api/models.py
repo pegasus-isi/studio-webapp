@@ -219,6 +219,8 @@ class WorkflowProjectResponse(BaseModel):
     has_container_def: bool = False
     jupyter_path: str = ""
     runs: list[WorkflowProjectRunResponse] = Field(default_factory=list)
+    # Run directories a delete would remove, including any not in ``runs``.
+    runs_on_disk: int = 0
 
 
 class WorkflowProjectListResponse(BaseModel):

@@ -6,6 +6,7 @@
  */
 
 import { apiUrl } from "@/lib/urls";
+import type { ProjectDeleteProgress } from "@/lib/workflows/project-delete";
 
 async function request<T>(
   path: string,
@@ -449,6 +450,8 @@ export interface WorkflowProject {
   has_workflow_yml: boolean;
   has_container_def: boolean;
   runs: WorkflowProjectRun[];
+  /** Run directories a delete would remove, including any not in `runs`. */
+  runs_on_disk?: number;
 }
 
 export async function getWorkflowProjects() {
@@ -556,6 +559,13 @@ export async function deleteWorkflowProject(projectId: string) {
   return request<{ project_id: string; status: string }>(
     `/workflows/projects/${encodeURIComponent(projectId)}`,
     { method: "DELETE" }
+  );
+}
+
+/** Progress of a running (or just finished) project delete; 404 when none. */
+export async function getProjectDeleteProgress(projectId: string) {
+  return request<ProjectDeleteProgress>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/delete`
   );
 }
 
