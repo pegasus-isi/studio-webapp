@@ -1,0 +1,6 @@
+# System-wide config for micromamba (/etc/conda/.condarc). conda-forge only:
+# Anaconda's `defaults` channel carries terms of service that apply to
+# organizations of 200+ people. Users can override in ~/.condarc or ~/.mambarc.
+channels:
+  - conda-forge
+channel_priority: strict

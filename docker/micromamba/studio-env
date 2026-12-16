@@ -1,0 +1,107 @@
+#!/bin/bash
+# studio-env — user-created conda environments that show up as JupyterLab kernels.
+#
+# Thin wrapper over micromamba (installed in the image at /usr/local/bin). The
+# point is the one step users forget: an environment only appears in the
+# JupyterLab launcher once a kernelspec for it exists, so `create` and
+# `register` always write one.
+#
+# Everything lands under $HOME, which is the only place the injected UID can
+# write and the only place that survives a pod restart:
+#   environments  $MAMBA_ROOT_PREFIX/envs/<name>      (default ~/micromamba)
+#   kernelspecs   ~/.local/share/jupyter/kernels/<name>
+#
+#   studio-env create <name> [specs...]     e.g. studio-env create rdkit python=3.11 rdkit
+#   studio-env create <name> -f env.yml     from an environment file
+#   studio-env register <name>              kernel for an env made with plain micromamba
+#   studio-env remove <name>                delete the env and its kernel
+#   studio-env list
+set -euo pipefail
+
+export MAMBA_ROOT_PREFIX="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
+KERNEL_DIR="${JUPYTER_DATA_DIR:-$HOME/.local/share/jupyter}/kernels"
+
+die() { echo "studio-env: $*" >&2; exit 1; }
+
+usage() {
+    sed -n '/^#   studio-env/s/^#   //p' "$0"
+    exit "${1:-0}"
+}
+
+check_name() {
+    [ -n "${1:-}" ] || usage 1
+    # Kernelspec names are restricted to this set, and a name that collides
+    # with the image's own kernel would hide the default Python.
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] \
+        || die "'$1' is not a valid name (letters, digits, . _ -)"
+    case "${1,,}" in
+        python3|python|base) die "'$1' is reserved; pick another name" ;;
+    esac
+}
+
+env_prefix() { echo "${MAMBA_ROOT_PREFIX}/envs/$1"; }
+
+register() {
+    local name="$1" prefix py path
+    prefix="$(env_prefix "$name")"
+    py="${prefix}/bin/python"
+    [ -d "$prefix" ] || die "no environment '$name' under ${MAMBA_ROOT_PREFIX}/envs"
+    [ -x "$py" ] || die "environment '$name' has no Python; add it: micromamba install -n $name python ipykernel"
+    if ! "$py" -c 'import ipykernel' >/dev/null 2>&1; then
+        echo "studio-env: installing ipykernel into '$name'"
+        micromamba install -y -n "$name" ipykernel
+    fi
+
+    # The kernel runs the env's python directly, without activation, so give it
+    # what activation would have: the env's bin first on PATH (so `!pip`, `!python`
+    # and subprocesses resolve to this env, not the image's) and CONDA_PREFIX.
+    # Other envs' bin dirs are dropped from the PATH being baked in, in case this
+    # runs from a shell with one activated.
+    path="$(printf '%s' "$PATH" | tr ':' '\n' \
+            | grep -v -F "${MAMBA_ROOT_PREFIX}/" | paste -sd: -)"
+    # PYTHONNOUSERSITE: the image's python is 3.13 and notebook users
+    # `pip install --user` into ~/.local/lib/python3.13; an env on 3.13 would
+    # otherwise import those packages ahead of its own.
+    "$py" -m ipykernel install --user \
+        --name "$name" \
+        --display-name "Python (${name})" \
+        --env PATH "${prefix}/bin:${path}" \
+        --env CONDA_PREFIX "$prefix" \
+        --env PYTHONNOUSERSITE 1 >/dev/null
+    echo "studio-env: kernel 'Python (${name})' registered — reload JupyterLab if the launcher doesn't show it yet"
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+    create)
+        name="${1:-}"; check_name "$name"; shift
+        [ ! -e "$(env_prefix "$name")" ] || die "environment '$name' already exists (use: studio-env register $name)"
+        if [ "$#" -eq 0 ]; then
+            set -- python ipykernel
+        elif [[ " $* " != *" -f "* && " $* " != *" --file "* ]]; then
+            set -- "$@" ipykernel
+        fi
+        micromamba create -y -n "$name" "$@"
+        register "$name"
+        echo "studio-env: activate in a terminal with: micromamba activate $name"
+        ;;
+    register)
+        check_name "${1:-}"; register "$1"
+        ;;
+    remove)
+        check_name "${1:-}"; name="$1"
+        rm -rf "${KERNEL_DIR:?}/${name}"
+        if [ -d "$(env_prefix "$name")" ]; then
+            micromamba env remove -y -n "$name"
+        fi
+        echo "studio-env: removed '$name'"
+        ;;
+    list)
+        echo "Environments (${MAMBA_ROOT_PREFIX}/envs):"
+        ls -1 "${MAMBA_ROOT_PREFIX}/envs" 2>/dev/null | sed 's/^/  /' || true
+        echo "Kernels (${KERNEL_DIR}):"
+        ls -1 "$KERNEL_DIR" 2>/dev/null | sed 's/^/  /' || true
+        ;;
+    -h|--help|help|"") usage 0 ;;
+    *) die "unknown command '$cmd' (try: studio-env --help)" ;;
+esac
