@@ -5,7 +5,8 @@
 # /usr/bin/python3. micromamba has no base environment and no Python of its
 # own, so nothing here shadows the system interpreter until a user runs
 # `micromamba activate <env>` in their own terminal.
-export MAMBA_ROOT_PREFIX="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
+# No MAMBA_ROOT_PREFIX here: micromamba's own default (~/.local/share/mamba)
+# is what every shell sees, interactive or not, so envs land in one place.
 if command -v micromamba >/dev/null 2>&1 && ! declare -F micromamba >/dev/null; then
     eval "$(micromamba shell hook --shell bash)"
 fi

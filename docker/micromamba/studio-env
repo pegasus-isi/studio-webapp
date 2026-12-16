@@ -8,7 +8,7 @@
 #
 # Everything lands under $HOME, which is the only place the injected UID can
 # write and the only place that survives a pod restart:
-#   environments  $MAMBA_ROOT_PREFIX/envs/<name>      (default ~/micromamba)
+#   environments  $MAMBA_ROOT_PREFIX/envs/<name>      (default ~/.local/share/mamba)
 #   kernelspecs   ~/.local/share/jupyter/kernels/<name>
 #
 #   studio-env create <name> [specs...]     e.g. studio-env create rdkit python=3.11 rdkit
@@ -18,10 +18,21 @@
 #   studio-env list
 set -euo pipefail
 
-export MAMBA_ROOT_PREFIX="${MAMBA_ROOT_PREFIX:-$HOME/micromamba}"
 KERNEL_DIR="${JUPYTER_DATA_DIR:-$HOME/.local/share/jupyter}/kernels"
 
 die() { echo "studio-env: $*" >&2; exit 1; }
+
+# Ask micromamba for its root rather than picking one here. Only interactive
+# shells source the profile hook, so a root set there would be invisible to a
+# notebook's `!micromamba create`, a script, or the assistant's commands: they
+# would make envs in micromamba's default while studio-env looked elsewhere,
+# and `register` could not find them.
+if [ -z "${MAMBA_ROOT_PREFIX:-}" ]; then
+    MAMBA_ROOT_PREFIX="$(micromamba info --json 2>/dev/null \
+        | sed -n 's/^ *"base environment": "\(.*\)",\{0,1\}$/\1/p')"
+    [ -n "$MAMBA_ROOT_PREFIX" ] || die "could not ask micromamba for its root prefix"
+fi
+export MAMBA_ROOT_PREFIX
 
 usage() {
     sed -n '/^#   studio-env/s/^#   //p' "$0"
