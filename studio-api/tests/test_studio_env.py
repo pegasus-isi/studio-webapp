@@ -1,5 +1,9 @@
-"""docker/micromamba/studio-env, run for real against a fake micromamba:
-how it finds micromamba's root.
+"""docker/micromamba/studio-env, run for real against a fake micromamba and a
+fake environment python: how it finds micromamba's root, and the kernelspec
+`register` writes (and that the generator runtime reads it like Jupyter).
+
+conftest's _no_host_jupyter_kernels points JUPYTER_DATA_DIR at an empty tmp
+tree, so the kernelspecs written here never touch the host's.
 """
 
 from __future__ import annotations
@@ -9,12 +13,20 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+import services.workflow_kernel as wk
+
 STUDIO_ENV = Path(__file__).resolve().parents[2] / "docker" / "micromamba" / "studio-env"
 
+#: The kernel PATH after the env's bin: the image's standard PATH, ${HOME} literal.
+IMAGE_PATH = (
+    "${HOME}/.npm-global/bin:${HOME}/.local/bin:/opt/npm-global/bin:"
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
 
 def _bash4() -> str | None:
     """A bash new enough for the script (the image's is 5; macOS's /bin/bash
@@ -69,6 +81,37 @@ def _fake_micromamba(bindir: Path, info: str | None, rc: int = 0) -> None:
         f'if [ "$1 $2" = "info --json" ]; then cat "{out}"; exit {rc}; fi\n'
         'echo "unexpected: micromamba $*" >&2; exit 99\n'
     ))
+
+
+def _fake_env_python(prefix: Path) -> Path:
+    """bin/python that has ipykernel and whose `-m ipykernel install --user`
+    writes the kernelspec it was asked for, as ipykernel would."""
+    py = prefix / "bin" / "python"
+    _executable(py, f"""#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+if args[:1] == ["-c"]:
+    sys.exit(0)
+assert args[:3] == ["-m", "ipykernel", "install"], args
+name, display, env = None, None, {{}}
+i = 3
+while i < len(args):
+    a = args[i]
+    if a == "--name":
+        name = args[i + 1]; i += 2
+    elif a == "--display-name":
+        display = args[i + 1]; i += 2
+    elif a == "--env":
+        env[args[i + 1]] = args[i + 2]; i += 3
+    else:
+        i += 1
+kdir = os.path.join(os.environ["JUPYTER_DATA_DIR"], "kernels", name)
+os.makedirs(kdir, exist_ok=True)
+with open(os.path.join(kdir, "kernel.json"), "w") as f:
+    json.dump({{"argv": [sys.argv[0], "-m", "ipykernel_launcher", "-f", "{{connection_file}}"],
+               "display_name": display, "language": "python", "env": env}}, f)
+""")
+    return py
 
 
 def _run(tmp_path: Path, *args: str, path: str | None = None,
@@ -140,3 +183,53 @@ def test_a_set_root_prefix_is_used_without_asking(tmp_path):
     r = _run(tmp_path, "list", MAMBA_ROOT_PREFIX="/given")
     assert r.returncode == 0, r.stderr
     assert "Environments (/given/envs):" in r.stdout
+
+
+# --- the kernelspec `register` writes ------------------------------------------------
+
+
+def _register(tmp_path: Path, name: str = "rdkit", *, path: str | None = None
+              ) -> tuple[Path, dict]:
+    root = tmp_path / "mamba"
+    prefix = root / "envs" / name
+    _fake_env_python(prefix)
+    _fake_micromamba(tmp_path / "bin", None, rc=7)
+    r = _run(tmp_path, "register", name, path=path, MAMBA_ROOT_PREFIX=str(root))
+    assert r.returncode == 0, r.stderr
+    spec_file = Path(os.environ["JUPYTER_DATA_DIR"]) / "kernels" / name / "kernel.json"
+    return prefix, json.loads(spec_file.read_text())
+
+
+def test_register_builds_path_from_the_image_not_the_caller(tmp_path):
+    """Whatever PATH the calling shell has — another env activated, a
+    scratch dir — the kernel gets its env's bin, then the image's PATH."""
+    other = tmp_path / "mamba" / "envs" / "other" / "bin"
+    caller = f"{other}:{tmp_path / 'bin'}:/tmp/scratch-tools:/usr/bin:/bin"
+    prefix, spec = _register(tmp_path, path=caller)
+    assert spec["env"]["PATH"] == f"{prefix}/bin:{IMAGE_PATH}"
+    assert spec["env"]["CONDA_PREFIX"] == str(prefix)
+    assert spec["env"]["PYTHONNOUSERSITE"] == "1"
+    # ${HOME} left for jupyter_client; the registering user's home not baked in.
+    assert str(tmp_path / "home") not in json.dumps(spec)
+
+
+def test_register_path_is_the_same_from_any_shell(tmp_path):
+    _, a = _register(tmp_path, path=f"{tmp_path / 'bin'}:/usr/bin:/bin")
+    _, b = _register(tmp_path, path=f"/somewhere/else:{tmp_path / 'bin'}:/usr/local/bin:/usr/bin:/bin")
+    assert a["env"]["PATH"] == b["env"]["PATH"]
+
+
+def test_registered_kernel_path_expands_home_for_the_generator(tmp_path, monkeypatch):
+    """The generator runtime reads the spec like jupyter_client: ${HOME} is
+    the home of whoever runs it."""
+    prefix, _ = _register(tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / wk.PROJECT_KERNEL_FILE).write_text("rdkit\n")
+    monkeypatch.setenv("HOME", "/home/someone")
+    rt = wk.resolve(str(project))
+    assert rt.python == str(prefix / "bin" / "python")
+    assert rt.env["PATH"] == (
+        f"{prefix}/bin:/home/someone/.npm-global/bin:/home/someone/.local/bin:"
+        "/opt/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    )

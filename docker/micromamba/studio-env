@@ -20,6 +20,14 @@ set -euo pipefail
 
 KERNEL_DIR="${JUPYTER_DATA_DIR:-$HOME/.local/share/jupyter}/kernels"
 
+# A kernel's PATH after its env's bin: the image's standard PATH — the
+# Dockerfile's ENV PATH plus the HOME bin dirs /etc/profile.d/10-studio-tools.sh
+# puts ahead of it (keep in step with both). ${HOME} is literal on purpose:
+# jupyter_client expands it when it starts the kernel, so the kernelspec holds
+# no absolute home.
+# shellcheck disable=SC2016
+IMAGE_PATH='${HOME}/.npm-global/bin:${HOME}/.local/bin:/opt/npm-global/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+
 die() { echo "studio-env: $*" >&2; exit 1; }
 
 # Ask micromamba for its root rather than picking one here. Only interactive
@@ -92,7 +100,7 @@ link_pegasus() {
 }
 
 register() {
-    local name="$1" prefix py path
+    local name="$1" prefix py
     prefix="$(env_prefix "$name")"
     py="${prefix}/bin/python"
     [ -d "$prefix" ] || die "no environment '$name' under ${MAMBA_ROOT_PREFIX}/envs"
@@ -106,17 +114,16 @@ register() {
     # The kernel runs the env's python directly, without activation, so give it
     # what activation would have: the env's bin first on PATH (so `!pip`, `!python`
     # and subprocesses resolve to this env, not the image's) and CONDA_PREFIX.
-    # Other envs' bin dirs are dropped from the PATH being baked in, in case this
-    # runs from a shell with one activated.
-    path="$(printf '%s' "$PATH" | tr ':' '\n' \
-            | grep -v -F "${MAMBA_ROOT_PREFIX}/" | paste -sd: -)"
+    # The rest is IMAGE_PATH, never the PATH of the shell running this: that
+    # may have another env activated or dirs that later go away, and the
+    # kernelspec would keep them for good.
     # PYTHONNOUSERSITE: the image's python is 3.13 and notebook users
     # `pip install --user` into ~/.local/lib/python3.13; an env on 3.13 would
     # otherwise import those packages ahead of its own.
     "$py" -m ipykernel install --user \
         --name "$name" \
         --display-name "Python (${name})" \
-        --env PATH "${prefix}/bin:${path}" \
+        --env PATH "${prefix}/bin:${IMAGE_PATH}" \
         --env CONDA_PREFIX "$prefix" \
         --env PYTHONNOUSERSITE 1 >/dev/null
     echo "studio-env: kernel 'Python (${name})' registered — reload JupyterLab if the launcher doesn't show it yet"
