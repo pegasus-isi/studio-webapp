@@ -447,3 +447,10 @@ with `apptainer inspect <sif>` before referencing it from a workflow.
   Use them when the user asks for an environment or a kernel. They are not a way
   to check a workflow step: steps run in the Apptainer image (see "Python
   packages" above), never in an env made here.
+- **The workflow script (`workflow.py`) runs on a kernel**, not always on
+  `python3`: the one named in the project's `.studio-kernel` file, else
+  JupyterLab's default kernel, else `python3`. If a generator fails with
+  `ModuleNotFoundError` for a package the user's notebook kernel has, write that
+  kernel's name into `.studio-kernel` rather than installing the package into
+  the image's Python. `python3` in that file opts a project out of a non-default
+  kernel. This changes only where the script runs, not where its jobs run.

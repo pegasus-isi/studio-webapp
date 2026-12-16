@@ -217,9 +217,27 @@ hooked into interactive shells, so the image keeps one Python on `PATH` (the
 reason Miniforge was removed). Environments, the package cache and kernelspecs
 all live under `$HOME` (micromamba's default root, `~/.local/share/mamba`), so they persist
 across restarts and count against the home volume. A plain `micromamba create`
-works too; `studio-env register <name>` adds its kernel afterwards. These
-environments are for notebooks and the terminal only: workflow jobs run in
-their Apptainer image and do not see them.
+works too; `studio-env register <name>` adds its kernel afterwards. Each env
+also gets the image's Pegasus API (a `pegasus.pth`), so `from Pegasus.api
+import *` works on its kernel.
+
+**Workflow scripts run on a kernel too.** Generate, the one-button Run and the
+Run form's option discovery start a project's `workflow.py` on a Jupyter kernel
+rather than always on the image's `python3`, so a script that imports something
+from an env behaves as it does in a notebook:
+
+1. the kernel named in the project's `.studio-kernel` file (one line, e.g.
+   `student-kernel`, `rdkit`, or `python3` for the image's own Python);
+2. otherwise JupyterLab's default kernel (`student-kernel` in a class image,
+   unset elsewhere);
+3. otherwise `python3`, as before.
+
+The kernelspec's interpreter *and* its `env` are used, so the class kernel's
+`JAVA_HOME`, `SPARK_HOME` and `PYSPARK_PYTHON` reach the script. A kernel named
+in `.studio-kernel` that is not installed fails the run and says so; it never
+falls back. Only the script moves: planning, submission and the workflow's
+jobs still use the image's tools, and jobs run wherever HTCondor sends them
+(their Apptainer image, or an execute point), which cannot see these envs.
 
 #### Class environment (COSC 426/526)
 
@@ -239,7 +257,10 @@ A notebook whose metadata names another kernel (most say `python3`) still opens
 with that kernel, so set course notebooks' `metadata.kernelspec.name` to
 `student-kernel` before handing them out. `%pip install` from the class kernel
 installs into `~/.local/lib/python3.12` (restart the kernel to import it); for
-anything bigger, make a separate environment with `studio-env`.
+anything bigger, make a separate environment with `studio-env`. Because it is
+the default kernel, workflow scripts run on it too; a project that needs the
+image's Python instead (a Marketplace template importing something the class
+env lacks) opts out with a `.studio-kernel` containing `python3`.
 
 ## Configuration
 
