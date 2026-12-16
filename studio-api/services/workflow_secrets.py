@@ -128,15 +128,19 @@ async def env_overlay() -> dict[str, str]:
     }
 
 
-async def subprocess_env() -> dict[str, str]:
-    """The server's environment with the stored secrets overlaid.
+async def subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The server's environment, then ``extra``, then the stored secrets.
 
     Overlaid, not replaced: a generator still needs PATH, HOME and the rest to
-    run at all. Secrets win over an inherited variable of the same name, since
-    what the user typed in the GUI is the more deliberate of the two.
+    run at all. ``extra`` is the generator's kernel environment
+    (services/workflow_kernel.py). Secrets win over both, since what the user
+    typed in the GUI is the most deliberate of the three; they can never set
+    PATH or PYTHONPATH (_RESERVED), so they cannot undo the kernel's choice of
+    interpreter.
     """
+    base = {**os.environ, **(extra or {})}
     overlay = await env_overlay()
     if not overlay:
-        return dict(os.environ)
+        return base
     log.info("workflow_secrets_injected", names=sorted(overlay))
-    return {**os.environ, **overlay}
+    return {**base, **overlay}
