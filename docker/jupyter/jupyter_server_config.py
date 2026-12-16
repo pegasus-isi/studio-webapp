@@ -100,10 +100,14 @@ if _os.environ.get("STUDIO_ENABLE_PEGASUS_BOT", "1").lower() not in (
     _bot_client_url = _os.environ.get(
         "PEGASUS_BOT_CLIENT_URL", f"{_prefix}/api/pegasus-bot"
     )
-    # LabApp.page_config_data surfaces as PageConfig.getOption(...) in the
-    # JupyterLab frontend. Evaluated at server start, so it sees the per-user
-    # environment (JUPYTERHUB_USER etc.).
-    c.LabApp.page_config_data = {
+    # The web app's "page_config_data" setting surfaces as
+    # PageConfig.getOption(...) in the JupyterLab frontend: LabApp updates
+    # that dict at startup and keeps keys already in it. Set through
+    # ServerApp.tornado_settings, not LabApp.page_config_data: JupyterLab 4.7
+    # removed that trait, and setting it stops the server at startup ("Trait,
+    # page_config_data, not found"). Evaluated at server start, so it sees the
+    # per-user environment (JUPYTERHUB_USER etc.).
+    c.ServerApp.tornado_settings["page_config_data"] = {
         "pegasusBotServerUrl": _bot_client_url,
         "pegasusBotUserId": _bot_user,
     }
