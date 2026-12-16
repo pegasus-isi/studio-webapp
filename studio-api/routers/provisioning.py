@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response, StreamingResponse
 
 from services import annex, condor_pool, site_config
+from services.usage_telemetry import feature as _count_feature
 
 log = structlog.get_logger()
 
@@ -55,6 +56,7 @@ async def create_annex_bundle() -> dict:
     result = await annex.create_bundle()
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail=result.get("error", "annex create failed"))
+    _count_feature("annex", "bundle_created")
     return result
 
 
@@ -84,6 +86,7 @@ async def download_annex_bundle() -> StreamingResponse:
                     return
                 yield block
 
+    _count_feature("annex", "bundle_downloaded")
     return StreamingResponse(
         chunks(),
         media_type="application/x-tar",
@@ -112,6 +115,7 @@ async def download_annex_vm_bundle() -> Response:
     except (OSError, tarfile.TarError, ValueError) as e:
         log.warning("annex_vm_bundle_failed", error=str(e))
         raise HTTPException(status_code=502, detail=f"Could not build the VM setup file: {e}") from None
+    _count_feature("annex", "vm_bundle_downloaded")
     return Response(
         content=data,
         media_type="application/x-tar",
@@ -127,6 +131,7 @@ async def close_annex_requests() -> dict:
     result = await annex.close_requests()
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail=result.get("error", "closing the requests failed"))
+    _count_feature("annex", "requests_closed")
     return result
 
 
@@ -137,5 +142,6 @@ async def shutdown_annex() -> dict:
     result = await annex.shutdown()
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail=result.get("error", "annex shutdown failed"))
+    _count_feature("annex", "shutdown")
     return result
 

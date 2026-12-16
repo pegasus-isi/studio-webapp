@@ -18,6 +18,7 @@ import {
 import { cn } from "@/lib/utils";
 import "@xyflow/react/dist/style.css";
 import { TONE_HEX } from "@/lib/tone";
+import { countFeature } from "@/lib/usage";
 
 interface GraphNode {
   id: string;
@@ -704,6 +705,11 @@ export function DagViewer({
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const saveRef = useRef<HTMLDivElement | null>(null);
+
+  // One open per graph shown (#729), not per poll of a live run's graph.
+  useEffect(() => {
+    countFeature("dag_viewer");
+  }, [graphUrl]);
 
   const effectiveUrl = useMemo(() => {
     const sep = graphUrl.includes("?") ? "&" : "?";

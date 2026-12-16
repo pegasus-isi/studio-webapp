@@ -1,10 +1,11 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { MarketplaceWorkflow } from "@/lib/api/client";
 import * as api from "@/lib/api/client";
 import { appRelativePath } from "@/lib/urls";
+import { countFeature } from "@/lib/usage";
 import { AppLink } from "@/components/layout/app-link";
 import { useWorkflowProjects } from "@/lib/hooks/use-workflows";
 
@@ -44,6 +45,10 @@ function TopicChip({
 
 export default function MarketplacePage() {
   const qc = useQueryClient();
+  // One visit, however often the list refetches (#729).
+  useEffect(() => {
+    countFeature("examples");
+  }, []);
   const { data, isLoading, error } = useQuery({
     queryKey: ["marketplace"],
     queryFn: () => api.getMarketplace(),

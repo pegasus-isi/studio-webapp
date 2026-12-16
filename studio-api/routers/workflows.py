@@ -293,6 +293,9 @@ async def delete_project(project_id: str) -> dict:
                 detail="Refusing to delete outside the workflows directory",
             )
         job = project_delete.start(project_id, project_dir)
+        from services.usage_telemetry import feature
+
+        feature("projects", "deleted")
 
     await project_delete.wait(job)
     if job.status != "deleted":
@@ -1694,4 +1697,7 @@ async def delete_workflow(run_id: str) -> dict:
         result = {"status": "deleted"}
 
     await db.delete_workflow_run(run_id)
+    from services.usage_telemetry import feature
+
+    feature("runs", "deleted")
     return {"run_id": run_id, **result}
