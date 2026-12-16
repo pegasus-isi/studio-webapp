@@ -129,12 +129,29 @@ class Failure:
 
 _RULES: dict[str, list[tuple[re.Pattern[str], str, str]]] = {
     "generate": [
+        # services/workflow_kernel.py's two KernelError messages.
+        (
+            re.compile(r"asks for kernel '([^']+)', which is not installed"),
+            "This project is set to run its workflow script on the kernel "
+            "'{0}', which isn't installed here.",
+            "Create it in a terminal with `studio-env create {0}`, or change the "
+            "name in the project's .studio-kernel file (python3 is Studio's own "
+            "Python).",
+        ),
+        (
+            re.compile(r"Kernel '([^']+)' points at \S+, which does not exist"),
+            "The environment behind the kernel '{0}' has been removed.",
+            "Recreate it with `studio-env create {0}`, or name another kernel in "
+            "the project's .studio-kernel file.",
+        ),
         (
             re.compile(r"ModuleNotFoundError: No module named ['\"]([\w.]+)", re.M),
             "Your workflow script needs a Python package that isn't installed here: {0}.",
-            "Install it in a terminal with `pip install {0}`, then run again. If the "
-            "package is only needed inside your workflow's steps, add it to the "
-            "software environment instead.",
+            "If a notebook kernel already has it, write that kernel's name in a "
+            ".studio-kernel file in the project so the script runs there too. "
+            "Otherwise install it in a terminal with `pip install {0}`, then run "
+            "again. If the package is only needed inside your workflow's steps, "
+            "add it to the software environment instead.",
         ),
         (
             re.compile(r"^\s*SyntaxError: (.+)$", re.M),
