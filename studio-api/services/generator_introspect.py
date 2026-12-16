@@ -121,12 +121,27 @@ async def introspect_generator(project_dir: str) -> dict[str, Any]:
 
     env_vars = generator_env_vars(generator)
 
+    # Introspection imports the generator, so it must run where Generate will
+    # (services/workflow_kernel.py): a generator that imports pyspark at the
+    # top would otherwise show an empty form on the image's python3 while
+    # running fine. introspect_argparse.py itself is stdlib-only.
+    from services import workflow_kernel
+
+    try:
+        runtime = workflow_kernel.resolve(project_dir)
+    except workflow_kernel.KernelError as e:
+        return {
+            "params": [], "mutex_required": [], "env_vars": env_vars,
+            "error": str(e),
+        }
+
     try:
         proc = await asyncio.create_subprocess_exec(
-            "python3", _introspect_script(), generator,
+            runtime.python, _introspect_script(), generator,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=project_dir,
+            env=workflow_kernel.child_env(runtime) if runtime.env else None,
         )
         stdout, stderr = await communicate_or_kill(proc, _TIMEOUT)
     except asyncio.TimeoutError:
