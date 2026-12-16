@@ -532,6 +532,14 @@ forwarding headers nginx adds and presents `X-Studio-Claim`: an HMAC of
 because nginx stamps it onto every proxied request. A claim can only say
 `user`/`hook`.
 
+**How far to trust a label.** Only `explicit` and `hook` record who actually
+wrote: the code path that did the write, or JupyterLab's save hook, said so.
+`inferred` is a guess from timing (what was open or active around the write),
+and `none` is no information. Neither is proof: anything running as the user,
+including an AI shell (`run_command`, an AI CLI terminal), can read the claim
+token and forge a `user`/`hook` claim. The labels are for reading history,
+not for auditing or enforcing who did what.
+
 ### What is not recorded
 
 Version-control internals, caches and environments (`.git`, `__pycache__`,

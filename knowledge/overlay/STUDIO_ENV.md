@@ -338,6 +338,11 @@ its own git store at `~/.studio/history/<project>.git`. The project's own
 checkout`, `git reset` or `git revert` in the project to answer "undo that" or
 "go back to how it was" — the user's edits may not be in that repo at all.
 
+Treat "who made it" as a hint, not a fact. Some labels are guesses from timing
+(for example, anything written while a terminal was open can show as the
+user), and any process running as the user, including an AI shell, can claim
+to be the user. Do not tell the user for certain who made a change.
+
 In the Studio chat, use the change history tools:
 
 1. `list_project_history` to find the version the user means ("before your
