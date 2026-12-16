@@ -161,6 +161,17 @@ def _schema_from_parser(parser: argparse.ArgumentParser) -> dict:
         if getattr(grp, "required", False):
             mutex_required.append([a.dest for a in grp._group_actions])
 
+    # The default a dest actually gets. Flags that share a dest
+    # (`--quick-mode` store_true + `--no-quick-mode` store_false) each carry
+    # their own action default, but argparse uses set_defaults() if given,
+    # else the first action's (parse_args fills a dest only once). Reporting
+    # each action's own default made the pair disagree about the one value
+    # they set (#741).
+    dest_default: dict[str, object] = {}
+    for act in parser._actions:
+        if act.dest not in dest_default:
+            dest_default[act.dest] = parser._defaults.get(act.dest, act.default)
+
     params = []
     for act in parser._actions:
         if act.dest == "help" or not act.option_strings:
@@ -168,7 +179,7 @@ def _schema_from_parser(parser: argparse.ArgumentParser) -> dict:
         is_flag = isinstance(
             act, (argparse._StoreTrueAction, argparse._StoreFalseAction)
         )
-        default = act.default
+        default = dest_default[act.dest] if is_flag else act.default
         if default is argparse.SUPPRESS:
             default = None
         # List-valued options (`nargs="+"`, `nargs=3`) take one argv token per
@@ -195,6 +206,10 @@ def _schema_from_parser(parser: argparse.ArgumentParser) -> dict:
             "default": default,
             "required": bool(act.required),
             "is_flag": is_flag,
+            # What passing the flag sets its dest to. A store_false flag is
+            # passed to turn something *off*; treating it like a store_true
+            # sent `--no-x` on every default run (#741).
+            "sets": (not isinstance(act, argparse._StoreFalseAction)) if is_flag else None,
             "choices": [str(c) for c in act.choices] if act.choices else None,
             # Additive hints (#241, Phase 3). Older frontends ignore them and
             # keep rendering every parameter as a text input.

@@ -16,6 +16,7 @@ import {
 } from "@/lib/hooks/use-workflows";
 import type { WorkflowProjectRun } from "@/lib/api/client";
 import { newestFirst } from "@/lib/workflows/run-order";
+import { flagDefault, visibleParams } from "@/lib/workflows/build-args";
 import * as api from "@/lib/api/client";
 import type { JobFilesSource } from "@/components/workflows/job-files-panel";
 import { AppLink } from "@/components/layout/app-link";
@@ -142,7 +143,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
       for (const p of all) {
         if (!(p.dest in next)) {
           next[p.dest] = p.is_flag
-            ? Boolean(p.default)
+            ? flagDefault(p)
             : p.default == null
             ? ""
             : String(p.default);
@@ -363,7 +364,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
               </p>
             ))}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {planParams.map((p) => (
+              {visibleParams(planParams).map((p) => (
                 <ParamField
                   key={p.dest}
                   param={p}
