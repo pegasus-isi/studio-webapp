@@ -25,7 +25,12 @@ import type {
 import * as api from "@/lib/api/client";
 import { apiUrl } from "@/lib/urls";
 import { siteChoices, type SiteChoice } from "@/lib/vocabulary";
-import { PLACEMENT_SITES, runSiteLayout } from "@/lib/run-site-layout";
+import {
+  PLACEMENT_SITES,
+  offersMorePlaces,
+  runSiteLayout,
+  siteToShow,
+} from "@/lib/run-site-layout";
 import { GlossaryTerm } from "@/components/ui/glossary-term";
 import { AppLink } from "@/components/layout/app-link";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
@@ -425,13 +430,21 @@ export function RunFlowPanel({
     },
     [onChange, siteParams]
   );
-  // On hosted the two cards are the only choice (#743). A saved site they do
-  // not stand for (a leftover `local`, another catalog's site) would be what
-  // Run uses while nothing on screen says so, so it moves to the pool site.
-  const poolValue = layout.kind === "pool" ? layout.site.value : null;
+  // Only the places that apply are shown (#743): on hosted the two cards, under
+  // Open OnDemand the administrator's cluster. A saved site the panel does not
+  // show (a leftover `local` or `condorpool`) would be what Run uses while
+  // nothing on screen says so, so it moves to one that is shown.
+  const morePlaces = offersMorePlaces(layout, provisioning?.deployment);
+  const moveTo = siteToShow({
+    layout,
+    deployment: provisioning?.deployment,
+    chosen: chosenSite,
+    primarySites,
+    defaultSite,
+  });
   useEffect(() => {
-    if (poolValue && chosenSite !== poolValue) chooseSite(poolValue);
-  }, [poolValue, chosenSite, chooseSite]);
+    if (moveTo) chooseSite(moveTo);
+  }, [moveTo, chooseSite]);
   const missing = useMemo(
     () => missingRequired(genParams, values),
     [genParams, values]
@@ -923,7 +936,7 @@ export function RunFlowPanel({
             )}
             </div>
           )}
-          {layout.kind === "list" && advancedSites.length > 0 && (
+          {morePlaces && advancedSites.length > 0 && (
             <details className="mt-2" open={chosenIsAdvanced || undefined}>
               <summary className="cursor-pointer text-xs font-medium text-fgmuted hover:text-fg">
                 More places <span className="tabular-nums">({advancedSites.length})</span>

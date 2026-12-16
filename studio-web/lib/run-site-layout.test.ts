@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { runSiteLayout } from "@/lib/run-site-layout";
+import { offersMorePlaces, runSiteLayout, siteToShow } from "@/lib/run-site-layout";
 import { EXECUTION_SITES, siteChoices } from "@/lib/vocabulary";
 
 const hostedCatalog = siteChoices([
@@ -101,5 +101,43 @@ describe("runSiteLayout", () => {
         primarySites: slurm, sites: slurm,
       })
     ).toEqual({ kind: "list" });
+  });
+});
+
+
+describe("unused run locations (#743)", () => {
+  const cluster = siteChoices([
+    { name: "compute", style: "slurm", source: "hosted", label: "Anvil" },
+  ]);
+  const list = { kind: "list" } as const;
+
+  it("offers More places only outside hosted and OOD", () => {
+    expect(offersMorePlaces(list, "ood")).toBe(false);
+    expect(offersMorePlaces(list, "local")).toBe(true);
+    expect(offersMorePlaces({ kind: "loading" }, "local")).toBe(false);
+  });
+
+  it("moves a hidden OOD choice to the cluster", () => {
+    expect(
+      siteToShow({ layout: list, deployment: "ood", chosen: "condorpool", primarySites: cluster, defaultSite: "compute" })
+    ).toBe("compute");
+    expect(
+      siteToShow({ layout: list, deployment: "ood", chosen: "compute", primarySites: cluster, defaultSite: "compute" })
+    ).toBeNull();
+  });
+
+  it("moves a hosted choice to the pool site", () => {
+    const layout = runSiteLayout({
+      paramsLoaded: true, provisioningSettled: true, hosted: true, primarySites: hostedCatalog,
+    });
+    expect(
+      siteToShow({ layout, deployment: "hosted", chosen: "local", primarySites: hostedCatalog, defaultSite: "compute" })
+    ).toBe("compute");
+  });
+
+  it("leaves a local install's choice alone, More places included", () => {
+    expect(
+      siteToShow({ layout: list, deployment: "local", chosen: "local", primarySites: EXECUTION_SITES, defaultSite: "condorpool" })
+    ).toBeNull();
   });
 });

@@ -55,3 +55,41 @@ export function runSiteLayout(opts: {
   }
   return { kind: "list" };
 }
+
+/**
+ * Whether "More places" (sites the backend demoted: a generator-written
+ * `condorpool`, "This machine") is offered at all. Not on hosted, where the
+ * two cards are the whole choice (#743), and not under Open OnDemand, where
+ * the administrator's cluster is: a leftover pool entry or the session's own
+ * node there is a place nobody should be sending an analysis to.
+ */
+export function offersMorePlaces(
+  layout: RunSiteLayout,
+  deployment: string | null | undefined
+): boolean {
+  return layout.kind === "list" && deployment !== "ood";
+}
+
+/**
+ * The site a saved choice must move to so that Run never uses a site the
+ * panel does not show (#743), or null when it is fine as it is.
+ */
+export function siteToShow(opts: {
+  layout: RunSiteLayout;
+  deployment: string | null | undefined;
+  chosen: string;
+  primarySites: ReadonlyArray<SiteChoice>;
+  defaultSite: string;
+}): string | null {
+  const { layout, deployment, chosen, primarySites, defaultSite } = opts;
+  if (layout.kind === "pool") {
+    return chosen === layout.site.value ? null : layout.site.value;
+  }
+  if (layout.kind !== "list" || offersMorePlaces(layout, deployment)) return null;
+  if (primarySites.length === 0 || primarySites.some((s) => s.value === chosen)) {
+    return null;
+  }
+  return primarySites.some((s) => s.value === defaultSite)
+    ? defaultSite
+    : primarySites[0].value;
+}
