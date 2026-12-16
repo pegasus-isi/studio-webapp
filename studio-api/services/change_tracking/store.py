@@ -785,13 +785,21 @@ async def reset_index(project_id: str, work_tree: str | None) -> None:
                       error=str(e))
 
 
-async def list_candidates(project_id: str, work_tree: str) -> list[str]:
+async def list_candidates(
+    project_id: str, work_tree: str, skip_dirs: set[str] | frozenset[str] = frozenset()
+) -> list[str]:
     """Paths that differ between the work tree and the index: untracked
     (honouring the excludes), modified, deleted. Untracked nested
     repositories come back as ``dir/`` and are dropped by the caller —
-    staging them would record a gitlink."""
+    staging them would record a gitlink.
+
+    ``skip_dirs``: project-relative directories (environment prefixes) git
+    must not descend into for untracked files. Tracked paths under them can
+    still come back as modified/deleted; the caller filters those.
+    """
+    excludes = [f"--exclude={config.exclude_pattern(d)}" for d in sorted(skip_dirs)]
     out = await git(
-        project_id, "ls-files", "-z", "-o", "-m", "-d", "--exclude-standard",
+        project_id, "ls-files", "-z", "-o", "-m", "-d", "--exclude-standard", *excludes,
         work_tree=work_tree,
     )
     seen: dict[str, None] = {}

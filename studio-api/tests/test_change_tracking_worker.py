@@ -1,7 +1,8 @@
 """ChangeTracker / store behaviour fixed after review: background watcher
 start, baseline retry, per-pass byte budget and chunked staging, purge as a
 worker job, byte-exact storage despite a project's .gitattributes, index stat
-data, symlinked project folders, the shutdown budget and the diff cap.
+data, symlinked project folders, the shutdown budget, the diff cap and
+environment prefixes (conda prefixes and venvs, found by marker).
 
 Every wait polls with a deadline; nothing relies on a fixed sleep.
 """
@@ -556,3 +557,181 @@ def test_big_batch_is_attributed_off_loop_with_seal_time_claims(ws, monkeypatch)
     rows = run_tracker(ws, body)
     got = {r["path"]: (r["actor"], r["actor_source"]) for r in rows}
     assert {got.get(f"u{i}.txt") for i in range(10)} == {("user", "explicit")}
+
+
+# --- environment prefixes (conda-meta/, pyvenv.cfg) ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "rel,prefix",
+    [
+        ("env/conda-meta/history", "env"),
+        ("env/conda-meta", "env"),
+        ("tools/myvenv/pyvenv.cfg", "tools/myvenv"),
+        ("a/env/conda-meta/x.json", "a/env"),
+        # an env's own envs/: the inner prefix (the outer is found by its
+        # own marker, and covers this one)
+        ("env/envs/inner/conda-meta/history", "env/envs/inner"),
+        ("outer/conda-meta/../x", "outer"),
+        # the project folder itself is never skipped as a whole
+        ("conda-meta/history", None),
+        ("pyvenv.cfg", None),
+        # names that only look alike
+        ("env/lib/data.txt", None),
+        ("notes/pyvenv.cfg.bak", None),
+        ("my-conda-meta/x", None),
+        ("pyvenv.cfg/x", None),
+    ],
+)
+def test_env_prefix_of(rel, prefix):
+    from services.change_tracking import config
+
+    assert config.env_prefix_of(rel) == prefix
+
+
+def test_exclude_pattern_matches_only_that_dir(tmp_path):
+    """The --exclude patterns handed to ls-files match the directory named,
+    literally, and nothing beside it."""
+    from services.change_tracking import config
+
+    repo = tmp_path / "r"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True, env=env)
+    dirs = ["env", "a b/my env", "weird[1]*?", "#hash", "!bang"]
+    for d in dirs + ["envx", "a b/other", "weird1"]:
+        (repo / d).mkdir(parents=True, exist_ok=True)
+        (repo / d / "f.txt").write_text("x")
+    args = [f"--exclude={config.exclude_pattern(d)}" for d in dirs]
+    out = subprocess.run(
+        ["git", "-c", "core.excludesFile=/dev/null", "ls-files", "-z", "-o", *args],
+        cwd=repo, capture_output=True, check=True, env=env,
+    ).stdout.decode()
+    listed = {p for p in out.split("\0") if p}
+    assert listed == {"envx/f.txt", "a b/other/f.txt", "weird1/f.txt"}
+
+
+def _make_envs(p: Path) -> None:
+    """A micromamba prefix and a venv under names is_ignored does not know."""
+    (p / "env" / "conda-meta").mkdir(parents=True)
+    (p / "env" / "conda-meta" / "history").write_text("==> 2026-12-16 <==\n")
+    (p / "env" / "lib" / "python3.12").mkdir(parents=True)
+    (p / "env" / "lib" / "python3.12" / "site.py").write_text("# installed\n")
+    (p / "env" / "bin").mkdir()
+    (p / "env" / "bin" / "python").write_text("#!binary\n")
+    (p / "myvenv" / "bin").mkdir(parents=True)
+    (p / "myvenv" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+    (p / "myvenv" / "bin" / "activate").write_text("# activate\n")
+
+
+def test_env_prefixes_are_not_recorded(ws, monkeypatch):
+    """A project's ./env (conda-meta/) and ./myvenv (pyvenv.cfg) are never
+    recorded — not in the baseline, not when made live — while a plain
+    folder named env, with no marker, is; and once known, git is not even
+    asked to walk them."""
+    from services.change_tracking import store
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "main.py").write_text("print(1)\n")
+    _make_envs(p)
+    (p / "data" / "env").mkdir(parents=True)
+    (p / "data" / "env" / "notes.txt").write_text("just a folder\n")
+
+    listed: list[list[str]] = []
+    real_list = store.list_candidates
+
+    async def spy(pid, work, skip_dirs=frozenset()):
+        out = await real_list(pid, work, skip_dirs)
+        listed.append(out)
+        return out
+
+    monkeypatch.setattr(store, "list_candidates", spy)
+
+    def env_paths(paths) -> set[str]:
+        return {x for x in paths if x.startswith(("env/", "myvenv/", "env2/", "venv2/"))}
+
+    async def body(tracker, db):
+        # Pre-existing project: the baseline.
+        await tracker.flush("p")
+        base = await _tree_paths("p")
+
+        # Made while tracking runs: a second prefix of each kind, more files
+        # in the known ones, and ordinary edits.
+        (p / "env2" / "conda-meta").mkdir(parents=True)
+        (p / "env2" / "conda-meta" / "pkg.json").write_text("{}\n")
+        (p / "env2" / "share").mkdir()
+        (p / "env2" / "share" / "doc.txt").write_text("doc\n")
+        (p / "venv2").mkdir()
+        (p / "venv2" / "pyvenv.cfg").write_text("home = /usr/bin\n")
+        (p / "venv2" / "lib.py").write_text("x = 1\n")
+        (p / "env" / "lib" / "python3.12" / "new.py").write_text("# installed later\n")
+        (p / "main.py").write_text("print(2)\n")
+        (p / "data" / "env" / "more.txt").write_text("more\n")
+        await tracker.flush("p")
+        await until(lambda: tracker.wait_idle(5), msg="idle")
+        listed.clear()
+        # One more pass: every prefix is known now, so git walks none.
+        (p / "env" / "lib" / "python3.12" / "newer.py").write_text("# again\n")
+        (p / "myvenv" / "bin" / "pip").write_text("# pip\n")
+        (p / "main.py").write_text("print(3)\n")
+        await tracker.flush("p")
+        return base, await _tree_paths("p"), await db.list_file_changes("p")
+
+    base, tree, rows = run_tracker(ws, body)
+    assert base == {"main.py", "data/env/notes.txt"}
+    assert tree == {"main.py", "data/env/notes.txt", "data/env/more.txt"}
+    assert env_paths(r["path"] for r in rows) == set()
+    assert {r["path"] for r in rows} >= {"main.py", "data/env/more.txt"}
+    assert listed, "no commit pass ran"
+    assert env_paths(x for out in listed for x in out) == set()
+
+
+def test_env_that_loses_its_marker_is_recorded_again(ws):
+    """The cached prefix is re-checked on disk: remove conda-meta/ and the
+    folder is an ordinary one again."""
+    import shutil
+
+    p = ws / "p"
+    p.mkdir()
+    (p / "main.py").write_text("print(1)\n")
+    _make_envs(p)
+
+    async def body(tracker, db):
+        await tracker.flush("p")
+        before = await _tree_paths("p")
+        shutil.rmtree(p / "env" / "conda-meta")
+        (p / "env" / "bin" / "python").write_text("now a plain file\n")
+        await tracker.flush("p")
+        await until(lambda: tracker.wait_idle(5), msg="idle")
+        await tracker.flush("p")
+        return before, await _tree_paths("p")
+
+    before, after = run_tracker(ws, body)
+    assert before == {"main.py"}
+    assert after == {"main.py", "env/bin/python", "env/lib/python3.12/site.py"}
+
+
+def test_hints_under_an_env_prefix_open_no_batch(ws):
+    """The loop drops hints inside a known prefix by string match (no stat):
+    a `micromamba create` does not keep a project's batch open."""
+
+    async def body(tracker, db):
+        now = time.time()
+        tracker._on_hints([
+            ("p", "env", now, "create"),
+            ("p", "env/conda-meta", now, "create"),
+            ("p", "env/conda-meta/history", now, "create"),
+            ("p", "env/lib/x.py", now, "create"),
+            ("p", "v/pyvenv.cfg", now, "create"),
+            ("p", "v/bin/python", now, "create"),
+            ("p", "main.py", now, "change"),
+        ])
+        pending = dict(tracker._pending["p"].paths)
+        return pending, set(tracker._envs["p"])
+
+    pending, envs = run_tracker(ws, body)
+    assert envs == {"env", "v"}
+    # "env" itself arrived before its marker: harmless, it holds no files
+    # the commit pass will take.
+    assert set(pending) == {"env", "main.py"}

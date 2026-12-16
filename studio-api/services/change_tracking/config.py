@@ -215,6 +215,62 @@ EXCLUDE_LINES: list[str] = (
 )
 
 
+# --- Environment prefixes ---------------------------------------------------
+#
+# A conda/micromamba prefix (`micromamba create -p ./env`) or a venv under any
+# name is thousands of installed files, not authored ones. They are recognised
+# by what they contain, not by their name — which neither is_ignored (one
+# string per event, no stat) nor info/exclude can express. So the worker finds
+# them by name in paths it already has (watcher hints, git's candidate list),
+# keeps them per project, re-checks the marker once per commit pass, and hands
+# them to `git ls-files` as excludes so it does not even walk them.
+
+#: A directory holding ``conda-meta/`` is a conda prefix; one holding
+#: ``pyvenv.cfg`` is a venv/virtualenv.
+ENV_MARKER_DIR = "conda-meta"
+ENV_MARKER_FILE = "pyvenv.cfg"
+
+
+def env_prefix_of(rel_posix: str) -> str | None:
+    """The environment prefix a project-relative path reveals, by name only.
+
+    ``env/conda-meta/history`` → ``env``; ``tools/myvenv/pyvenv.cfg`` →
+    ``tools/myvenv``. The first marker along the path decides. None if it names
+    no marker, or if the marker is directly in the project (the project
+    folder itself is never skipped as a whole).
+    """
+    if ENV_MARKER_DIR not in rel_posix and not rel_posix.endswith(ENV_MARKER_FILE):
+        return None
+    parts = rel_posix.split("/")
+    for i, part in enumerate(parts):
+        if part == ENV_MARKER_DIR or (part == ENV_MARKER_FILE and i == len(parts) - 1):
+            return "/".join(parts[:i]) or None
+    return None
+
+
+def is_env_prefix(abs_dir: str) -> bool:
+    """True if the directory (still) holds an environment marker."""
+    return (os.path.isdir(os.path.join(abs_dir, ENV_MARKER_DIR))
+            or os.path.isfile(os.path.join(abs_dir, ENV_MARKER_FILE)))
+
+
+def under_prefix(rel_posix: str, prefixes: set[str] | frozenset[str]) -> bool:
+    """True if the path is one of ``prefixes`` or inside one."""
+    if not prefixes:
+        return False
+    while rel_posix:
+        if rel_posix in prefixes:
+            return True
+        rel_posix = rel_posix.rpartition("/")[0]
+    return False
+
+
+def exclude_pattern(rel_dir: str) -> str:
+    """An anchored gitignore pattern matching exactly this directory."""
+    escaped = re.sub(r"([\\*?\[!# ])", r"\\\1", rel_dir)
+    return f"/{escaped}/"
+
+
 # --- Claim token ------------------------------------------------------------
 
 

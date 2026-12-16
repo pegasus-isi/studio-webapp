@@ -208,6 +208,10 @@ class ChangeTracker:
         self._carry: dict[str, _Sealed] = {}
         self._capped_logged: set[str] = set()
         self._symlink_warned: set[str] = set()
+        #: Environment prefixes (conda prefix, venv) per project, as
+        #: project-relative dirs: found by name in hints and candidate lists,
+        #: re-checked on disk once per commit pass. See config.env_prefix_of.
+        self._envs: dict[str, set[str]] = {}
         #: The research-database sender; None unless STUDIO_CHANGE_LOG_MONGO=1.
         self._change_log: change_log.ChangeLog | None = None
 
@@ -489,6 +493,7 @@ class ChangeTracker:
         self._clean_index.discard(pid)
         self._last_gc.pop(pid, None)
         self._capped_logged.discard(pid)
+        self._envs.pop(pid, None)
         # If the folder is still there, the next change starts a new history
         # with a baseline of what is on disk, not "everything was created".
         if os.path.isdir(os.path.join(self._root, pid)):
@@ -551,6 +556,13 @@ class ChangeTracker:
         for pid, rel, ts, _kind in hints:
             if self._tombstoned(pid):
                 continue
+            # String work only: this runs for every event of a
+            # `micromamba create` too.
+            prefix = config.env_prefix_of(rel)
+            if prefix is not None:
+                self._envs.setdefault(pid, set()).add(prefix)
+            if config.under_prefix(rel, self._envs.get(pid, ())):
+                continue
             p = self._pending.get(pid)
             if p is None:
                 p = self._pending[pid] = _Pending(mono, mono, ts)
@@ -569,6 +581,9 @@ class ChangeTracker:
         self._tombstones.pop(new, None)
         if old in self._preexisting:
             self._preexisting.add(new)
+        envs = self._envs.pop(old, None)
+        if envs:
+            self._envs.setdefault(new, set()).update(envs)
         # Re-key, don't drop: the old id's pending edits are edits of the
         # project now called `new`.
         c = self._carry.pop(old, None)
@@ -890,6 +905,7 @@ class ChangeTracker:
         excluded: set[str] | None,
         first: set[str] | None = None,
         budget: int | None = None,
+        envs: frozenset[str] | None = None,
     ) -> _Filtered:
         """What of git's candidate list gets staged. Runs in a thread: one
         lstat per path.
@@ -898,6 +914,8 @@ class ChangeTracker:
         config.max_project_bytes); files beyond it are counted, not taken.
         ``first``: paths to take before the rest (the live batch's), so the
         edit someone just made is never the one the budget pushes out.
+        ``envs``: environment prefixes; nothing under them is taken (git
+        already skipped their untracked files; this drops tracked ones).
         """
         cap = config.max_file_bytes()
         res = _Filtered()
@@ -909,6 +927,8 @@ class ChangeTracker:
                 # "dir/" = an untracked nested repository: never a gitlink.
                 continue
             if config.is_ignored(rel):
+                continue
+            if envs and config.under_prefix(rel, envs):
                 continue
             if excluded and any(a in excluded for a in _ancestors(rel)):
                 continue
@@ -946,11 +966,38 @@ class ChangeTracker:
         excluded: set[str] | None,
         first: set[str] | None = None,
     ) -> _Filtered:
-        cands = await store.list_candidates(pid, work)
+        # A copy: hints may add to the cached set while this runs.
+        known = set(self._envs.get(pid, ()))
+        envs = await asyncio.to_thread(self._live_envs, work, known)
+        cands = await store.list_candidates(pid, work, envs)
+        # A prefix nobody announced (made while tracking was off, or in
+        # polling mode): its marker shows up in git's list. Found once; the
+        # next pass excludes it from the walk.
+        for rel in cands:
+            prefix = config.env_prefix_of(rel)
+            if prefix is not None and not config.under_prefix(prefix, envs):
+                envs.add(prefix)
+        # Found by hints meanwhile: kept, checked on the next pass.
+        envs |= self._envs.get(pid, set()) - known
+        if envs:
+            self._envs[pid] = envs
+        else:
+            self._envs.pop(pid, None)
         return await asyncio.to_thread(
             self._filter_candidates, work, cands,
             set(excluded) if excluded else None, first, config.max_project_bytes(),
+            frozenset(envs),
         )
+
+    @staticmethod
+    def _live_envs(work: str, known: set[str]) -> set[str]:
+        """The known prefixes that still hold their marker (one or two stats
+        each): a deleted env, or a folder that only had a stray marker
+        removed, is an ordinary folder again."""
+        return {
+            d for d in known
+            if config.is_env_prefix(os.path.join(work, *d.split("/")))
+        }
 
     def _note_capped(self, pid: str, res: _Filtered) -> None:
         """The byte budget left files for later: say so (once per project
