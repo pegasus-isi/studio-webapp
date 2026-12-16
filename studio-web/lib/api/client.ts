@@ -481,6 +481,9 @@ export interface WorkflowParam {
   default: string | boolean | null;
   required: boolean;
   is_flag: boolean;
+  /** For a flag: what passing it sets its dest to (`false` for store_false).
+   *  Absent from older backends, which only described store_true well. */
+  sets?: boolean | null;
   choices: string[] | null;
   // Phase 3 hints. Optional so a backend that predates them (or an
   // introspection fallback that returns a bare schema) still renders.

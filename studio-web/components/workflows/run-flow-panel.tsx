@@ -37,6 +37,7 @@ import {
   paramLabel,
   type ParamValues,
 } from "@/components/workflows/param-field";
+import { flagChanged, flagChecked, visibleParams } from "@/lib/workflows/build-args";
 import { TONE_TEXT } from "@/lib/tone";
 import { useProvisioningStatus } from "@/lib/hooks/use-dashboard";
 import { useAnnexPin } from "@/components/resources/annex-pin-legacy";
@@ -390,8 +391,9 @@ export function RunFlowPanel({
   // scheduler's own error (#516).
   const chosenNeeds = sites.find((s) => s.value === chosenSite)?.missing ?? [];
 
+  // One control per flag dest (#741); buildArgs still gets every action.
   const genParams = useMemo(
-    () => allGenParams.filter((p) => !siteParams.includes(p)),
+    () => visibleParams(allGenParams.filter((p) => !siteParams.includes(p))),
     [allGenParams, siteParams]
   );
 
@@ -531,8 +533,10 @@ export function RunFlowPanel({
 
     for (const p of primaryParams) {
       if (p.is_flag) {
-        if (values[p.dest] === true) {
-          rows.push({ label: paramLabel(p), value: "yes" });
+        // Only a flag moved off its default; one at its default (e.g.
+        // `--quick-mode` with default=True) is not a choice the user made.
+        if (flagChanged(p, values)) {
+          rows.push({ label: paramLabel(p), value: flagChecked(p, values) ? "yes" : "no" });
         }
         continue;
       }
