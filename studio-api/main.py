@@ -318,6 +318,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     rating_task = asyncio.create_task(rating_telemetry.run_forever(db))
 
+    # Workflow outcomes and usage counters to the same collector (#728).
+    from services import usage_telemetry
+
+    usage_telemetry.bind(db)
+    usage_task = asyncio.create_task(usage_telemetry.run_forever(db))
+
     # Start the notification engine: watches workflow runs for state changes /
     # failures and fans alerts out to subscribers (SSE). Other code raises
     # alerts via `engine.notify(...)`.
@@ -339,6 +345,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await notification_engine.stop()
     prune_task.cancel()
     rating_task.cancel()
+    usage_task.cancel()
     knowledge_task.cancel()
     for s in terminal_sessions.list_sessions():
         terminal_sessions.kill(s["id"])

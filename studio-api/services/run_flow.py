@@ -432,6 +432,13 @@ class RunFlow:
 
     def _terminal(self) -> None:
         self.finished_at = time.monotonic()
+        from services import usage_telemetry
+
+        usage_telemetry.record(
+            "studio.workflows.run_button",
+            outcome=self.state,
+            stage=self.failure.stage if self.failure else "none",
+        )
         self._emit({
             "type": "flow",
             "state": self.state,

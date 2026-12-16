@@ -85,6 +85,10 @@ class NotificationEngine:
         # "<episode>:<prompt type>" already poked at the browsers, so a prompt
         # that stays due is announced once rather than every 10s scan.
         self._poked: set[str] = set()
+        # (status, submitted_by) -> runs, from the latest scan; None until the
+        # first scan finishes. Read by services/usage_telemetry so the gauge
+        # costs no scan of its own.
+        self.run_tally: dict[tuple[str, str], int] | None = None
 
     _MUTED_SETTING_KEY = "muted_notification_kinds"
 
@@ -214,6 +218,7 @@ class NotificationEngine:
         # What feedback_episodes needs from this scan, collected as we go and
         # handed over once at the end (see _advance_feedback).
         observations: list[dict[str, Any]] = []
+        tally: dict[tuple[str, str], int] = {}
         for run in runs:
             run_dir = run["run_dir"]
             run_id = run["run_id"]
@@ -235,6 +240,8 @@ class NotificationEngine:
 
             prev = self._seen.get(run_dir)
             self._seen[run_dir] = _RunState(status, failed, total)
+            origin = run.get("submitted_by") or "unrecorded"
+            tally[(status, origin)] = tally.get((status, origin), 0) + 1
             observations.append({
                 "run_id": run_id,
                 "run_dir": run_dir,
@@ -264,6 +271,7 @@ class NotificationEngine:
             # Resource-pressure extension point (see _check_resources docstring).
             await self._check_resources(run_id, label, detail)
 
+        self.run_tally = tally
         await self._advance_feedback(observations, seed_only)
 
     async def _advance_feedback(
