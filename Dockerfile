@@ -227,6 +227,9 @@ RUN pip install --no-cache-dir supervisor
 # only for an arm64 HTCondor fallback, but it shadowed the system python3 with
 # its own (python3.13) and split deps across two interpreters — e.g. Pegasus's
 # preflight ran under conda's Python, which lacked GitPython. One Python only.
+# Users who need conda environments get micromamba instead (see "User conda
+# environments" below): a static binary with no Python of its own, kept off the
+# image PATH, so it cannot reintroduce that split.
 RUN ARCH=$(dpkg --print-architecture) && \
     if [ "$ARCH" != "amd64" ]; then \
         echo "[install] ERROR: unsupported arch '$ARCH' — build with --platform linux/amd64" >&2 && \
@@ -407,6 +410,40 @@ RUN printf '%s\n' \
       > /etc/profile.d/10-studio-tools.sh \
     && chmod 0644 /etc/profile.d/10-studio-tools.sh \
     && cat /etc/profile.d/10-studio-tools.sh >> /etc/bash.bashrc
+
+# ---- User conda environments (micromamba) ----
+# Users could not make their own environments with non-Python dependencies or
+# another Python version, or get them into JupyterLab as kernels. micromamba
+# gives them conda-forge without bringing back what the HTCondor section above
+# removed Miniforge for: it is one statically linked binary with no base
+# environment and no Python of its own, and nothing here touches the image's
+# ENV PATH. Only interactive shells (profile.d + bash.bashrc, as above) get the
+# `micromamba activate` hook; supervisord's programs never see it.
+#
+# Environments, package cache and kernelspecs all live under $HOME
+# (MAMBA_ROOT_PREFIX defaults to ~/micromamba): the only place the injected UID
+# can write and the only place that survives a restart. `studio-env` wraps
+# create + kernel registration so a new env shows up in the JupyterLab launcher.
+#
+# Pinned and checksummed like the pip wheel (INF-4). Bump both ARGs together
+# from https://github.com/mamba-org/micromamba-releases/releases — the .sha256
+# published next to micromamba-linux-64 is the binary's hash.
+ARG MICROMAMBA_VERSION=2.10.0-0
+ARG MICROMAMBA_SHA256=701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd
+RUN curl -fsSL -o /usr/local/bin/micromamba \
+        "https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VERSION}/micromamba-linux-64" && \
+    echo "${MICROMAMBA_SHA256}  /usr/local/bin/micromamba" | sha256sum -c - && \
+    chmod 0755 /usr/local/bin/micromamba && \
+    micromamba --version
+COPY docker/micromamba/condarc /etc/conda/.condarc
+COPY docker/micromamba/20-micromamba.sh /etc/profile.d/20-micromamba.sh
+COPY docker/micromamba/studio-env /usr/local/bin/studio-env
+RUN chmod 0644 /etc/conda/.condarc /etc/profile.d/20-micromamba.sh && \
+    chmod 0755 /usr/local/bin/studio-env && \
+    cat /etc/profile.d/20-micromamba.sh >> /etc/bash.bashrc && \
+    # The one guarantee this section exists to keep: the system interpreter is
+    # still the only python on the image PATH.
+    test "$(command -v python3)" = /usr/bin/python3
 
 # ---- PegasusAI Chat JupyterLab extension ----
 # Docks the studio /chat panel inside JupyterLab (iframe; URL derived from the
