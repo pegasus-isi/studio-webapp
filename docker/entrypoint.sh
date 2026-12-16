@@ -48,6 +48,55 @@ apply_studio_home() {
 }
 apply_studio_home
 
+# ---- An account for a uid the image does not know ----
+#
+# Production resolves the injected uid through sssd and every local run as uid
+# 1000 finds the image's `studio` entry, but `docker run -u` with any other uid
+# (local-test-instance.sh on a Mac runs as the host uid, 501) has no passwd
+# entry at all. Most tools shrug; the JVM does not. Hadoop's login, which every
+# SparkContext goes through, asks the OS for the user's name and dies with
+# "invalid null input: name", so PySpark (the class kernel) cannot start; and
+# with no entry apply_java_home below has no passwd home to compare against.
+#
+# /etc/passwd is root's and stays read-only, so the entry goes in a copy that
+# nss_wrapper serves to every process started from here. Its home is $HOME, so
+# Java's user.home is already right. A uid that resolves is left alone.
+apply_passwd_entry() {
+    local uid gid lib wrapper dir name
+    uid="$(id -u)"
+    gid="$(id -g)"
+    getent passwd "${uid}" >/dev/null 2>&1 && return 0
+    wrapper=""
+    for lib in /usr/lib/*/libnss_wrapper.so /usr/lib/libnss_wrapper.so; do
+        if [ -e "${lib}" ]; then wrapper="${lib}"; break; fi
+    done
+    if [ -z "${wrapper}" ]; then
+        echo "[studio] WARNING: uid ${uid} has no passwd entry and nss_wrapper" \
+             "is not installed; Java tools (PySpark, pegasus-plan) may fail" \
+             "to find the user." >&2
+        return 0
+    fi
+    dir="${TMPDIR:-/tmp}/studio-nss-${uid}"
+    mkdir -p -m 700 "${dir}"
+    # $USER when it names nobody else (local-test-instance.sh passes the host
+    # login), otherwise a name that cannot collide.
+    name="${USER:-}"
+    if [ -z "${name}" ] || getent passwd "${name}" >/dev/null 2>&1; then
+        name="studio-${uid}"
+    fi
+    { cat /etc/passwd
+      echo "${name}:x:${uid}:${gid}::${HOME:-/}:/bin/bash"
+    } > "${dir}/passwd"
+    { cat /etc/group
+      getent group "${gid}" >/dev/null 2>&1 || echo "${name}:x:${gid}:"
+    } > "${dir}/group"
+    NSS_WRAPPER_PASSWD="${dir}/passwd"
+    NSS_WRAPPER_GROUP="${dir}/group"
+    LD_PRELOAD="${wrapper}${LD_PRELOAD:+ ${LD_PRELOAD}}"
+    export NSS_WRAPPER_PASSWD NSS_WRAPPER_GROUP LD_PRELOAD
+}
+apply_passwd_entry
+
 # ---- Java's idea of home (#489) ----
 #
 # The JVM takes user.home from the passwd entry, not $HOME, and Pegasus reads

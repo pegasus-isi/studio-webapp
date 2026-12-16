@@ -75,7 +75,9 @@ RUN printf '%s\n' \
 #     FATAL: Couldn't determine user account information: user: unknown userid 1000
 # It exits before a single %post line runs, so no workflow container image can
 # ever be built. When a different UID is injected the entry is simply unused, so
-# the arbitrary-UID design is unchanged.
+# the arbitrary-UID design is unchanged. (local-test-instance.sh runs as the
+# host uid, which on a Mac is 501, not 1000; a uid with no entry anywhere gets
+# one from nss_wrapper at startup, see apply_passwd_entry in the entrypoint.)
 #
 # The home path is nominal: the real HOME is whatever the spawner mounts
 # (`ap:/home/<user>` in production, a bind mount locally) and is always exported
@@ -111,6 +113,7 @@ RUN ok=0; for i in 1 2 3 4 5; do \
       apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         libnss-sss \
+        libnss-wrapper \
         nginx \
         xz-utils \
         curl \
