@@ -1,0 +1,22 @@
+# COSC 426/526 class environment, built into the image only with
+# --build-arg CLASS_ENV=1 (see "Class environment" in the Dockerfile).
+#
+# Taken from the course's install_spark_on_jetstream_with_conda.sh, plus the
+# libraries the course also needs (scikit-learn, scipy, numpy, matplotlib,
+# pandas). One change from that script: openjdk 17, not 8. PySpark 4 is built
+# for Java 17 (class file version 61), and on Java 8 SparkContext fails to start
+# with UnsupportedClassVersionError before running anything.
+name: student-env
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pyspark=4.1.0
+  - openjdk=17
+  - findspark
+  - ipykernel
+  - numpy
+  - pandas
+  - scipy
+  - scikit-learn
+  - matplotlib
