@@ -189,8 +189,14 @@ RUN rm -f /usr/lib/python3.*/EXTERNALLY-MANAGED && \
 # ("Unable to reconnect to the server"). The studio is single-user and has its
 # own chat, so without jupyter-ai JupyterLab uses the classic document model
 # and notebooks open reliably.
+#
+# jupyterlab is pinned exactly. Unpinned (>=4.2), a rebuild picked up 4.7.0,
+# which removed a config trait Studio set, and JupyterLab crash-looped on
+# :develop with nothing in the build to say so (#749, #751). Bump it on
+# purpose, and keep ood-app/studio-el9.def on the same version
+# (tests/test_jupyterlab_pin.py checks both).
 RUN python3 -m pip install --no-cache-dir \
-    jupyterlab>=4.2 \
+    jupyterlab==4.6.7 \
     jupyterlab-git \
     notebook \
     ipykernel \

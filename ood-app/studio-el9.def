@@ -148,8 +148,9 @@ ln -sf /usr/bin/python3.12 /usr/local/bin/python
 # ---- JupyterLab + extensions ----
 # jupyter-ai is intentionally NOT installed — see ../Dockerfile for why
 # (its RTC frontend extensions 403-loop behind a reverse proxy).
+# jupyterlab is pinned to the same version as ../Dockerfile, see there (#751).
 python3.12 -m pip install --no-cache-dir \
-    "jupyterlab>=4.2" \
+    "jupyterlab==4.6.7" \
     jupyterlab-git \
     notebook \
     ipykernel \
