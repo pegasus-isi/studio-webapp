@@ -543,7 +543,9 @@ not for auditing or enforcing who did what.
 ### What is not recorded
 
 Version-control internals, caches and environments (`.git`, `__pycache__`,
-`.ipynb_checkpoints`, `node_modules`, `.venv`…), Pegasus run artifacts
+`.ipynb_checkpoints`, `node_modules`, `.venv`…), any directory that is an
+environment prefix whatever its name (it holds `conda-meta/` or `pyvenv.cfg`,
+e.g. `micromamba create -p ./env`), Pegasus run artifacts
 (top-level `submit/`, `.studio/`, `output/`, `wf-scratch/`, `wf-output/`,
 `braindump.yml`, `*.stampede.db`), `*.sif` images, secret and env files
 (`.env*`, keys, `.netrc`, credentials…), editor temp files, files over
