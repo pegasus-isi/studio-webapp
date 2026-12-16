@@ -535,3 +535,44 @@ def test_no_edit_rules_when_command_approval_is_off(tmp_path, monkeypatch):
     )
     cfg = json.loads((tmp_path / ".config" / "opencode" / "opencode.json").read_text())
     assert cfg["permission"] == {"bash": "allow"}
+
+
+def _gateway_cfg(tmp_path, monkeypatch, **llm):
+    from knowledge.opencode import OpenCodeAdapter
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    ws = tmp_path / "work"
+    ws.mkdir(exist_ok=True)
+    OpenCodeAdapter().update_llm_config(
+        str(ws),
+        {
+            "provider": "gateway",
+            "model": "default",
+            "base_url": "http://gateway.llm:8080/v1",
+            **llm,
+        },
+    )
+    path = tmp_path / ".config" / "opencode" / "opencode.json"
+    return json.loads(path.read_text())["provider"]["gateway"]["options"]
+
+
+def test_keyless_gateway_chat_carries_a_caller_label(tmp_path, monkeypatch):
+    """#727: the gateway labels callers by the bearer token. Keyless, chat
+    traffic was indistinguishable from studio-api's in its logs."""
+    monkeypatch.setenv("JUPYTERHUB_USER", "tanya.shvarts@childrens.harvard.edu")
+    opts = _gateway_cfg(tmp_path, monkeypatch, api_key="")
+    assert opts["apiKey"] == "studio-chat:tanya.shvarts@childrens.harvard.edu"
+    assert opts["baseURL"] == "http://gateway.llm:8080/v1"
+
+
+def test_caller_label_keeps_to_plain_characters(tmp_path, monkeypatch):
+    monkeypatch.setenv("JUPYTERHUB_USER", "a b,c=d")
+    opts = _gateway_cfg(tmp_path, monkeypatch, api_key="")
+    assert opts["apiKey"] == "studio-chat:a_b_c_d"
+
+
+def test_a_real_gateway_key_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("JUPYTERHUB_USER", "alice")
+    opts = _gateway_cfg(tmp_path, monkeypatch, api_key="sk-site")
+    assert opts["apiKey"] == "sk-site"
