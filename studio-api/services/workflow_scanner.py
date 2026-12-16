@@ -384,9 +384,10 @@ def _scan_projects_dir(
 
         # Find submitted runs inside this project (braindump.yml files)
         submitted_runs: list[dict[str, Any]] = []
-        for bd_path in glob.glob(
+        braindumps = glob.glob(
             os.path.join(project_dir, "**", "braindump.yml"), recursive=True
-        ):
+        )
+        for bd_path in braindumps:
             run_dir = os.path.dirname(bd_path)
             if _is_excluded_run_dir(run_dir, extra_excludes):
                 continue
@@ -431,6 +432,10 @@ def _scan_projects_dir(
             "has_workflow_yml": has_workflow_yml,
             "has_container_def": has_container_def,
             "submitted_runs": submitted_runs,
+            # Every run directory a delete would remove, listed or not: one
+            # that is excluded or fails to parse is still deleted with the
+            # project, and the confirm dialog must count it (#740).
+            "runs_on_disk": len(braindumps),
         })
 
     return projects

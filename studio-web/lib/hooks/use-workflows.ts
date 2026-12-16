@@ -156,6 +156,17 @@ export function useRenameWorkflowProject() {
   });
 }
 
+/** Polls a project delete's progress while one is running (#740). */
+export function useProjectDeleteProgress(projectId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["project-delete", projectId],
+    queryFn: () => api.getProjectDeleteProgress(projectId),
+    enabled,
+    refetchInterval: enabled ? 1000 : false,
+    retry: false,
+  });
+}
+
 export function useDeleteWorkflowProject() {
   const qc = useQueryClient();
   return useMutation({

@@ -12,6 +12,8 @@ interface Props {
   destructive?: boolean;
   /** Disable the buttons while the action is in flight. */
   busy?: boolean;
+  /** What the confirm button says while busy (default "Working…"). */
+  busyLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -28,6 +30,7 @@ export function ConfirmDialog({
   cancelLabel = "Cancel",
   destructive = false,
   busy = false,
+  busyLabel = "Working…",
   onConfirm,
   onCancel,
 }: Props) {
@@ -70,7 +73,7 @@ export function ConfirmDialog({
                 : "bg-pegasus-600 hover:bg-pegasus-700"
             )}
           >
-            {busy ? "Working…" : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

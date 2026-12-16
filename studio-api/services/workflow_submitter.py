@@ -9,6 +9,7 @@ import re
 import shutil
 import sys
 import time
+from typing import Callable
 
 import structlog
 
@@ -28,6 +29,15 @@ _CMD_TIMEOUT = 300  # 5 minutes
 # exit after pegasus-remove before falling back to a best-effort delete.
 _DELETE_RETRIES = 4
 _DELETE_RETRY_DELAY = 1.5
+
+# Deleting a project: how many runs are removed at once (NFS rmtree is mostly
+# waiting on round trips, so a few in parallel cut a project of a dozen runs
+# from ~40 s to a few, #740), and how long to wait for cancelled runs' DAGMan
+# to exit before removing their directories, so a still-live monitord cannot
+# write the tree back after the rmtree.
+_PROJECT_DELETE_CONCURRENCY = 4
+_STOP_WAIT_S = 30.0
+_STOP_POLL_S = 1.0
 
 
 async def submit_workflow(
@@ -235,11 +245,44 @@ def _best_effort_rmtree(run_dir: str) -> list[str]:
     return held
 
 
-async def delete_run(run_dir: str) -> dict[str, str]:
+def _is_live(run_dir: str) -> bool:
+    """True if a run may still have DAGMan in the queue, so it needs a cancel.
+
+    A run that finished (monitord.done, or a verdict in DAGMan's own log) has
+    nothing in the queue; running ``pegasus-remove`` on it costs a few seconds
+    for nothing, and a project of finished runs used to pay that per run
+    (#740). A plan-only directory was never submitted, so it is not live
+    either.
+    """
+    from services.workflow_scanner import dagman_exit_status
+
+    if not _is_submitted(run_dir):
+        return False
+    if os.path.exists(os.path.join(run_dir, "monitord.done")):
+        return False
+    return dagman_exit_status(run_dir) is None
+
+
+async def _pegasus_remove(run_dir: str) -> None:
+    """Best-effort ``pegasus-remove``; a failure is logged, never raised,
+    because a cancel that fails must not block the delete."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "pegasus-remove", run_dir,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await communicate_or_kill(proc, 60)
+    except (FileNotFoundError, asyncio.TimeoutError, OSError) as e:
+        log.warning("delete_run_cancel_failed", run_dir=run_dir, error=str(e))
+
+
+async def delete_run(run_dir: str, *, cancel: bool = True) -> dict[str, str]:
     """Delete a run: cancel it if still active, then remove its submit dir.
 
-    Best-effort ``pegasus-remove`` first (so a live DAG leaves the Condor queue),
-    then ``rmtree`` the directory. The caller MUST validate that ``run_dir`` is
+    Best-effort ``pegasus-remove`` first when the run is still live (so a live
+    DAG leaves the Condor queue), then ``rmtree`` the directory. ``cancel=False``
+    is for a caller that has already cancelled it (``delete_project``). The caller MUST validate that ``run_dir`` is
     inside the workspace before calling — this deletes files on disk.
 
     On NFS, a file a just-cancelled process still holds open lingers as a
@@ -249,17 +292,8 @@ async def delete_run(run_dir: str) -> dict[str, str]:
     the list) and report success — the leftover stubs clear when the holder
     exits.
     """
-    if _is_submitted(run_dir):
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "pegasus-remove", run_dir,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            await communicate_or_kill(proc, 60)
-        except (FileNotFoundError, asyncio.TimeoutError, OSError) as e:
-            # A cancel failure shouldn't block deletion — log and proceed.
-            log.warning("delete_run_cancel_failed", run_dir=run_dir, error=str(e))
+    if cancel and _is_live(run_dir):
+        await _pegasus_remove(run_dir)
 
     loop = asyncio.get_event_loop()
     last_err: OSError | None = None
@@ -294,7 +328,44 @@ async def delete_run(run_dir: str) -> dict[str, str]:
     }
 
 
-async def delete_project(project_dir: str) -> dict[str, str]:
+async def _wait_until_stopped(run_dirs: list[str]) -> list[str]:
+    """Wait up to ``_STOP_WAIT_S`` for cancelled runs to stop; return the ones
+    still live. DAGMan writes its EXITING line when ``pegasus-remove`` takes
+    it out of the queue, which is what ``_is_live`` reads."""
+    loop = asyncio.get_event_loop()
+    deadline = time.monotonic() + _STOP_WAIT_S
+    pending = list(run_dirs)
+    while pending:
+        live = await loop.run_in_executor(
+            None, lambda: [r for r in pending if _is_live(r)]
+        )
+        pending = live
+        if not pending or time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(_STOP_POLL_S)
+    return pending
+
+
+def project_run_dirs(project_dir: str) -> list[str]:
+    """Every run directory under a project, the way the delete finds them.
+
+    The dialog's count comes from here too (``runs_on_disk``), so it says what
+    will actually be removed rather than what the run list grouped (#740).
+    """
+    return sorted(
+        os.path.dirname(bd)
+        for bd in _glob.glob(
+            os.path.join(project_dir, "**", "braindump.yml"), recursive=True
+        )
+    )
+
+
+ProgressFn = Callable[[int, int, str], None]
+
+
+async def delete_project(
+    project_dir: str, on_progress: ProgressFn | None = None
+) -> dict[str, str]:
     """Delete a whole workflow project: its runs, then the directory itself.
 
     The caller MUST validate that ``project_dir`` is inside the workflows
@@ -303,35 +374,71 @@ async def delete_project(project_dir: str) -> dict[str, str]:
     Runs are deleted first, individually, rather than by rmtree'ing the project
     outright. That is not tidiness: a run still in the Condor queue whose submit
     directory vanishes leaves jobs that reference files that no longer exist,
-    and no way to reach them. ``delete_run`` already cancels before removing, so
-    routing every run through it means the queue is always left consistent.
+    and no way to reach them. So every live run is cancelled first, all of
+    them at once, and given time to leave the queue; only then is anything
+    removed. Finished runs are not cancelled at all (#740).
 
-    A run that cannot be deleted (files held open on NFS) aborts the whole
-    operation rather than pressing on — a half-deleted project with live jobs
-    is a worse state than the one we started in, and the user can retry once
-    the holder exits.
+    With nothing left in the queue, the runs are removed a few at a time. A run
+    that cannot be removed (files held open on NFS) leaves the project
+    directory in place and reports an error, so the user can retry once the
+    holder exits.
+
+    ``on_progress(done, total, phase)`` is called as runs go, for the delete
+    broker's progress (``services/project_delete``).
     """
-    runs = sorted(
-        os.path.dirname(bd)
-        for bd in _glob.glob(
-            os.path.join(project_dir, "**", "braindump.yml"), recursive=True
-        )
+    def report(done: int, total: int, phase: str) -> None:
+        if on_progress is not None:
+            on_progress(done, total, phase)
+
+    loop = asyncio.get_event_loop()
+    runs = await loop.run_in_executor(None, project_run_dirs, project_dir)
+    total = len(runs)
+
+    live = await loop.run_in_executor(
+        None, lambda: [r for r in runs if _is_live(r)]
     )
-    for run_dir in runs:
-        result = await delete_run(run_dir)
-        if result.get("status") != "deleted":
+    if live:
+        report(0, total, "stopping")
+        await asyncio.gather(*(_pegasus_remove(r) for r in live))
+        still = await _wait_until_stopped(live)
+        if still:
+            # Removing them anyway is what #740 left behind: monitord writes
+            # the tree back after the rmtree. Still go on, the queue entry is
+            # gone or going, and the final sweep below catches the rest.
             log.warning(
-                "project_delete_blocked_by_run",
-                project_dir=project_dir, run_dir=run_dir,
+                "project_delete_runs_still_live",
+                project_dir=project_dir, runs=len(still),
             )
-            return {
-                "status": "error",
-                "output": (
-                    "Couldn't delete this workflow because one of its runs "
-                    "could not be removed yet. "
-                    + str(result.get("output") or "")
-                ).strip(),
-            }
+
+    report(0, total, "removing")
+    sem = asyncio.Semaphore(_PROJECT_DELETE_CONCURRENCY)
+    done = 0
+
+    async def remove(run_dir: str) -> tuple[str, dict[str, str]]:
+        nonlocal done
+        async with sem:
+            result = await delete_run(run_dir, cancel=False)
+        done += 1
+        report(done, total, "removing")
+        return run_dir, result
+
+    results = await asyncio.gather(*(remove(r) for r in runs))
+    blocked = [(r, res) for r, res in results if res.get("status") != "deleted"]
+    if blocked:
+        run_dir, result = blocked[0]
+        log.warning(
+            "project_delete_blocked_by_run",
+            project_dir=project_dir, run_dir=run_dir, blocked=len(blocked),
+        )
+        return {
+            "status": "error",
+            "output": (
+                "Couldn't delete this workflow because "
+                + ("one of its runs" if len(blocked) == 1 else f"{len(blocked)} of its runs")
+                + " could not be removed yet. "
+                + str(result.get("output") or "")
+            ).strip(),
+        }
 
     loop = asyncio.get_event_loop()
     last_err: OSError | None = None

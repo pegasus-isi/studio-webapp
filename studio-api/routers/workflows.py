@@ -233,6 +233,7 @@ async def list_projects() -> WorkflowProjectListResponse:
                     )
                     for r in p["submitted_runs"]
                 ],
+                runs_on_disk=p.get("runs_on_disk", len(p["submitted_runs"])),
             ))
         except ValidationError as exc:
             log.warning(
@@ -257,35 +258,64 @@ async def delete_project(project_id: str) -> dict:
 
     Runs inside it are cancelled and removed first — see
     ``workflow_submitter.delete_project`` for why that ordering matters.
+
+    The delete runs in the background (``services/project_delete``, #740): a
+    retry while it runs joins it rather than re-discovering a half-removed
+    project and answering 404, and a dropped request does not stop it.
+    ``GET /projects/{id}/delete`` reports its progress.
     """
+    from services import project_delete
     from services.workflow_scanner import project_roots
-    from services.workflow_submitter import delete_project as remove_project
 
-    projects = await discover_projects_async()
-    proj = next((p for p in projects if p["project_id"] == project_id), None)
-    if not proj:
-        raise HTTPException(status_code=404, detail=f"Project not found: {project_id}")
+    job = project_delete.get(project_id)
+    if job is None or job.status != "running":
+        projects = await discover_projects_async()
+        proj = next((p for p in projects if p["project_id"] == project_id), None)
+        if not proj:
+            if job is not None and job.status == "deleted":
+                # A retry that arrives just after the delete finished.
+                return job.snapshot()
+            raise HTTPException(
+                status_code=404, detail=f"Project not found: {project_id}"
+            )
 
-    project_dir = os.path.realpath(proj["project_dir"])
-    # Every directory the scanner lists from, not just the current one — a
-    # project still in the legacy $HOME/work/workflows is listed, so it has to
-    # be deletable too, or the button is there and returns 403.
-    roots = [os.path.realpath(r) for r in project_roots()]
-    if not any(project_dir.startswith(root + os.sep) for root in roots):
-        # Belt and braces: the scanner only walks those dirs, but a symlinked
-        # entry could still resolve outside them, and this deletes files.
-        raise HTTPException(
-            status_code=403, detail="Refusing to delete outside the workflows directory"
-        )
+        project_dir = os.path.realpath(proj["project_dir"])
+        # Every directory the scanner lists from, not just the current one — a
+        # project still in the legacy $HOME/work/workflows is listed, so it has
+        # to be deletable too, or the button is there and returns 403.
+        roots = [os.path.realpath(r) for r in project_roots()]
+        if not any(project_dir.startswith(root + os.sep) for root in roots):
+            # Belt and braces: the scanner only walks those dirs, but a
+            # symlinked entry could still resolve outside them, and this
+            # deletes files.
+            raise HTTPException(
+                status_code=403,
+                detail="Refusing to delete outside the workflows directory",
+            )
+        job = project_delete.start(project_id, project_dir)
 
-    result = await remove_project(project_dir)
-    if result.get("status") != "deleted":
+    await project_delete.wait(job)
+    if job.status != "deleted":
         # 409, not 500: nothing is broken, the files are just busy right now.
         raise HTTPException(
             status_code=409,
-            detail=result.get("output") or "Could not delete this workflow",
+            detail=job.output or "Could not delete this workflow",
         )
-    return {"project_id": project_id, **result}
+    return job.snapshot()
+
+
+@router.get("/projects/{project_id}/delete")
+async def project_delete_progress(project_id: str) -> dict:
+    """Progress of a project delete: ``done`` of ``total`` runs removed.
+
+    404 when no delete for this project is running or recently finished.
+    """
+    from services import project_delete
+
+    job = project_delete.get(project_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No delete in progress")
+    return job.snapshot()
 
 
 class RenameProjectRequest(BaseModel):
