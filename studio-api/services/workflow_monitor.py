@@ -16,9 +16,9 @@ from services.event_reader import workflow_detail as event_detail
 from services.procutil import communicate_or_kill
 from services.event_reader import RUN_ENDED
 from services.workflow_scanner import (
-    dagman_exit_status,
     get_run_status_async,
     settle_removed,
+    zombie_exit_status,
 )
 
 log = structlog.get_logger()
@@ -51,12 +51,22 @@ async def get_workflow_detail(run_dir: str) -> dict[str, Any]:
         # Same zombie guard as get_run_status (#296): an abnormal DAGMan death
         # writes no end event, so the stream reads "running" forever. This is
         # the path the runs list actually flows through (GET /api/workflows →
-        # here, not get_run_status), so both need the cross-check. Job counts
-        # stay as the events reported them — jobs mid-flight when DAGMan died
-        # genuinely never finished.
-        terminal = await loop.run_in_executor(None, dagman_exit_status, run_dir)
+        # here, not get_run_status), so both need the cross-check.
+        # zombie_exit_status waits out monitord's normal lag behind DAGMan, or
+        # every run would read terminal with live counts at its end (#733).
+        terminal = await loop.run_in_executor(None, zombie_exit_status, run_dir)
         if terminal:
             detail["status"] = terminal
+            # Jobs mid-flight when DAGMan died genuinely never finished; count
+            # them that way, as workflow_detail() does for any ended run, so a
+            # terminal status never comes with running or queued jobs.
+            detail["unfinished_jobs"] = (
+                detail.get("unfinished_jobs", 0)
+                + detail.get("running_jobs", 0)
+                + detail.get("queued_jobs", 0)
+            )
+            detail["running_jobs"] = 0
+            detail["queued_jobs"] = 0
     elif detail.get("status") == "failed":
         # A removed run's records read failed (TERMINATED 2); DAGMan's own
         # files tell the two apart (#687).
