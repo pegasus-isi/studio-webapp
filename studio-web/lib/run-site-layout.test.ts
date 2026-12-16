@@ -57,13 +57,48 @@ describe("runSiteLayout", () => {
     ).toEqual({ kind: "list" });
   });
 
-  it("lists sites on hosted when the pool is not the only main site", () => {
+  it("shows only the pool card on hosted even beside other sites (#743)", () => {
+    const layout = runSiteLayout({
+      paramsLoaded: true,
+      provisioningSettled: true,
+      hosted: true,
+      primarySites: EXECUTION_SITES,
+    });
+    expect(layout.kind === "pool" && layout.site.value).toBe("condorpool");
+  });
+
+  it("prefers compute over condorpool on hosted", () => {
+    const both = siteChoices([
+      { name: "condorpool", style: "condor", source: "project" },
+      { name: "compute", style: "condor", source: "hosted" },
+    ]);
+    const layout = runSiteLayout({
+      paramsLoaded: true, provisioningSettled: true, hosted: true, primarySites: both,
+    });
+    expect(layout.kind === "pool" && layout.site.value).toBe("compute");
+  });
+
+  it("finds a demoted pool site on hosted", () => {
+    const sites = siteChoices([
+      { name: "condorpool", style: "condor", source: "project", advanced: true },
+      { name: "frontera", style: "slurm", source: "project" },
+    ]);
+    const layout = runSiteLayout({
+      paramsLoaded: true,
+      provisioningSettled: true,
+      hosted: true,
+      primarySites: sites.filter((s) => !s.advanced),
+      sites,
+    });
+    expect(layout.kind === "pool" && layout.site.value).toBe("condorpool");
+  });
+
+  it("lists sites on hosted only when there is no pool site", () => {
+    const slurm = siteChoices([{ name: "frontera", style: "slurm", source: "project" }]);
     expect(
       runSiteLayout({
-        paramsLoaded: true,
-        provisioningSettled: true,
-        hosted: true,
-        primarySites: EXECUTION_SITES,
+        paramsLoaded: true, provisioningSettled: true, hosted: true,
+        primarySites: slurm, sites: slurm,
       })
     ).toEqual({ kind: "list" });
   });

@@ -346,6 +346,7 @@ export function RunFlowPanel({
     provisioningSettled: !provisioningQuery.isPending,
     hosted,
     primarySites,
+    sites,
   });
   const siteLoading = layout.kind === "loading";
   // The workflow's own choice, from its pegasus.properties.
@@ -424,6 +425,13 @@ export function RunFlowPanel({
     },
     [onChange, siteParams]
   );
+  // On hosted the two cards are the only choice (#743). A saved site they do
+  // not stand for (a leftover `local`, another catalog's site) would be what
+  // Run uses while nothing on screen says so, so it moves to the pool site.
+  const poolValue = layout.kind === "pool" ? layout.site.value : null;
+  useEffect(() => {
+    if (poolValue && chosenSite !== poolValue) chooseSite(poolValue);
+  }, [poolValue, chosenSite, chooseSite]);
   const missing = useMemo(
     () => missingRequired(genParams, values),
     [genParams, values]
@@ -915,7 +923,7 @@ export function RunFlowPanel({
             )}
             </div>
           )}
-          {!siteLoading && advancedSites.length > 0 && (
+          {layout.kind === "list" && advancedSites.length > 0 && (
             <details className="mt-2" open={chosenIsAdvanced || undefined}>
               <summary className="cursor-pointer text-xs font-medium text-fgmuted hover:text-fg">
                 More places <span className="tabular-nums">({advancedSites.length})</span>

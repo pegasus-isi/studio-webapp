@@ -6,6 +6,12 @@ export const PLACEMENT_SITES: ReadonlyArray<string> = ["compute", "condorpool"];
 /**
  * Which shape "Choose where to run the workflow" takes.
  *
+ * On hosted it is always the two placement cards, Studio's Compute
+ * Resources and Bring Your Own Compute (#743). Other sites a project's
+ * catalog defines (a leftover `condorpool`, "This machine", a second site)
+ * are not offered there: they read as more kinds of compute next to the two
+ * that exist.
+ *
  * - `loading`: the project's sites (`/params`) or the deployment
  *   (`/provisioning/status`) have not answered yet. Nothing is chosen.
  * - `pool`: hosted, with Studio's pool the only main site, so the question is
@@ -32,15 +38,20 @@ export function runSiteLayout(opts: {
   provisioningSettled: boolean;
   hosted: boolean;
   primarySites: ReadonlyArray<SiteChoice>;
+  /** Every site, main and "more places": a hosted project whose only pool
+   *  entry was demoted (a generator-written `condorpool`) still has one. */
+  sites?: ReadonlyArray<SiteChoice>;
 }): RunSiteLayout {
   const { paramsLoaded, provisioningSettled, hosted, primarySites } = opts;
   if (!paramsLoaded || !provisioningSettled) return { kind: "loading" };
-  if (
-    hosted &&
-    primarySites.length === 1 &&
-    PLACEMENT_SITES.includes(primarySites[0].value)
-  ) {
-    return { kind: "pool", site: primarySites[0] };
+  if (hosted) {
+    // `compute` (the hosted catalog's) before `condorpool`, main sites first.
+    const pick = (list: ReadonlyArray<SiteChoice>) =>
+      PLACEMENT_SITES.map((v) => list.find((s) => s.value === v)).find(Boolean);
+    const site = pick(primarySites) ?? pick(opts.sites ?? []);
+    // No pool site at all (a catalog Studio does not manage): nothing for
+    // the two cards to stand for, so the project's own sites are listed.
+    if (site) return { kind: "pool", site };
   }
   return { kind: "list" };
 }
