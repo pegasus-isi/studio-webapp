@@ -251,3 +251,55 @@ def resolve(project_dir: str) -> GeneratorRuntime:
             log.warning("default_kernel_unusable", kernel=default, error=str(e))
             return _system()
     return _system()
+
+
+def python_kernels() -> list[dict[str, str]]:
+    """Installed kernels a generator can run on: Python, with a live interpreter.
+
+    What the Run form offers. A kernel whose environment was deleted is left
+    out rather than offered and then refused.
+    """
+    out = []
+    for name in installed_kernels():
+        found = find_kernelspec(name)
+        if found is None:
+            continue
+        try:
+            rt = _runtime_from_spec(name, found[1], "project")
+        except KernelError:
+            continue
+        out.append({"name": name, "display_name": rt.display_name})
+    if not any(k["name"] == SYSTEM_KERNEL for k in out):
+        out.insert(0, {"name": SYSTEM_KERNEL, "display_name": "Python 3 (Studio)"})
+    return out
+
+
+def default_runtime() -> GeneratorRuntime:
+    """What a project with no .studio-kernel runs on."""
+    default = default_kernel_name()
+    if default and default != SYSTEM_KERNEL:
+        found = find_kernelspec(default)
+        if found is not None:
+            try:
+                return _runtime_from_spec(default, found[1], "default")
+            except KernelError:
+                pass
+    return _system()
+
+
+def set_project_kernel(project_dir: str, name: str | None) -> None:
+    """Write the project's .studio-kernel, or remove it for ``None``.
+
+    Removing it means "follow JupyterLab's default", which is not the same as
+    writing python3: a project set to python3 stays there in a class pod.
+    """
+    path = Path(project_dir, PROJECT_KERNEL_FILE)
+    if name is None:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(
+        "# The Jupyter kernel Studio runs this project's workflow script on\n"
+        "# (set from the Run form). python3 is Studio's own Python; delete this\n"
+        "# file to use JupyterLab's default kernel.\n"
+        f"{name}\n"
+    )
