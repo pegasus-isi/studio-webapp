@@ -13,7 +13,7 @@
 #
 #   studio-env create <name> [specs...]     e.g. studio-env create rdkit python=3.11 rdkit
 #   studio-env create <name> -f env.yml     from an environment file
-#   studio-env register <name>              kernel for an env made with plain micromamba
+#   studio-env register <name>              kernel (and Pegasus API) for an env made with plain micromamba
 #   studio-env remove <name>                delete the env and its kernel
 #   studio-env list
 set -euo pipefail
@@ -52,6 +52,27 @@ check_name() {
 
 env_prefix() { echo "${MAMBA_ROOT_PREFIX}/envs/$1"; }
 
+# The image's python finds the Pegasus API through a .pth file the pegasus
+# package installs into /usr/lib/python3/dist-packages; an env's python never
+# reads that directory, so `from Pegasus.api import *` (every workflow
+# generator and notebook) failed with "No module named 'Pegasus'". Give the
+# env the same .pth. Appended to the end of sys.path, so the env's own
+# packages still win: its PyYAML over the copy beside Pegasus (whose C
+# extension is built for the image's 3.13 and is skipped on any other Python;
+# PyYAML then runs in pure Python). Best-effort: an image without Pegasus, or
+# an env with no Python, just goes without.
+link_pegasus() {
+    local py="$1/bin/python" site purelib
+    site="$("${PEGASUS_PYTHON:-/usr/bin/python3}" -c \
+        'import os, Pegasus; print(os.path.dirname(os.path.dirname(Pegasus.__file__)))' \
+        2>/dev/null)" || return 0
+    [ -n "$site" ] && [ -x "$py" ] || return 0
+    purelib="$("$py" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')" || return 0
+    printf '%s\n' "$site" > "${purelib}/pegasus.pth"
+    "$py" -c 'import Pegasus.api' >/dev/null 2>&1 \
+        || echo "studio-env: warning: linked Pegasus into '$(basename "$1")', but 'import Pegasus.api' still fails there" >&2
+}
+
 register() {
     local name="$1" prefix py path
     prefix="$(env_prefix "$name")"
@@ -62,6 +83,7 @@ register() {
         echo "studio-env: installing ipykernel into '$name'"
         micromamba install -y -n "$name" ipykernel
     fi
+    link_pegasus "$prefix"
 
     # The kernel runs the env's python directly, without activation, so give it
     # what activation would have: the env's bin first on PATH (so `!pip`, `!python`

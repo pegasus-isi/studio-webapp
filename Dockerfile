@@ -470,6 +470,10 @@ RUN if [ "$CLASS_ENV" = "1" ]; then \
       MAMBA_ROOT_PREFIX=/tmp/mamba-build micromamba create -y -q -p "$P" \
           -f /opt/pegasus-ai/envs/student-env.yml && \
       rm -rf /tmp/mamba-build && \
+      # The Pegasus API, the way studio-env links it into user envs (see
+      # link_pegasus there): the same .pth the image's python reads.
+      PG_SITE="$(/usr/bin/python3 -c 'import os, Pegasus; print(os.path.dirname(os.path.dirname(Pegasus.__file__)))')" && \
+      echo "$PG_SITE" > "$P/lib/python3.12/site-packages/pegasus.pth" && \
       SPARK_HOME="$(echo "$P"/lib/python3.12/site-packages/pyspark)" && \
       test -d "$SPARK_HOME" && test -x "$P/lib/jvm/bin/java" && \
       "$P/bin/python" -m ipykernel install --prefix /usr/local \
@@ -486,7 +490,7 @@ RUN if [ "$CLASS_ENV" = "1" ]; then \
       test ! -e /etc/jupyter/jupyter_server_config.json && \
       printf '%s\n' '{"MappingKernelManager": {"default_kernel_name": "student-kernel"}}' \
           > /etc/jupyter/jupyter_server_config.json && \
-      "$P/bin/python" -c "import pyspark, findspark, sklearn, scipy, numpy, matplotlib, pandas" && \
+      "$P/bin/python" -c "import pyspark, findspark, sklearn, scipy, numpy, matplotlib, pandas, Pegasus.api" && \
       test "$(command -v python3)" = /usr/bin/python3 ; \
     else \
       echo "[build] class environment skipped (CLASS_ENV=0)" ; \
