@@ -35,6 +35,7 @@ import {
   paramLabel,
   type ParamValues,
 } from "@/components/workflows/param-field";
+import { KernelPicker } from "@/components/workflows/kernel-picker";
 
 interface Props {
   projectId: string;
@@ -594,6 +595,8 @@ export function RunFlowPanel({
             </details>
           )}
         </fieldset>
+
+        <KernelPicker projectId={projectId} disabled={running} />
 
         {/* What pressing Run will actually do. A non-specialist has no way to
             predict the consequences of a form they only half understand, and
