@@ -303,11 +303,14 @@ def test_introspection_runs_on_the_projects_kernel(tmp_path):
     (project / "workflow_generator.py").write_text(
         "import argparse, os\n"
         "assert os.environ.get('STARTED_BY_ENV_PYTHON') == 'myenv', 'wrong python'\n"
+        "assert os.environ.get('FROM_KERNELSPEC') == 'yes', 'no kernel env'\n"
         "p = argparse.ArgumentParser()\n"
         "p.add_argument('--clusters', type=int, default=3)\n"
         "p.parse_args()\n"
     )
-    _kernel("myenv", _fake_env(tmp_path))
+    # With an env block, as every studio-env and class kernel has: the path
+    # that once crashed on a missing helper while an env-less spec passed.
+    _kernel("myenv", _fake_env(tmp_path), env={"FROM_KERNELSPEC": "yes"})
     (project / ".studio-kernel").write_text("myenv\n")
 
     schema = asyncio.run(introspect_generator(str(project)))

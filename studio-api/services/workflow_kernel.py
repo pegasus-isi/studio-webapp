@@ -303,3 +303,10 @@ def set_project_kernel(project_dir: str, name: str | None) -> None:
         "# file to use JupyterLab's default kernel.\n"
         f"{name}\n"
     )
+
+
+def child_env(rt: GeneratorRuntime, base: dict[str, str] | None = None) -> dict[str, str]:
+    """``base`` (default: this process's environment) with the kernel's env on top."""
+    env = dict(os.environ if base is None else base)
+    env.update(rt.env)
+    return env
