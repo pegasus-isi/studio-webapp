@@ -91,7 +91,10 @@ class GeneratorRuntime:
 
 
 def _system() -> GeneratorRuntime:
-    return GeneratorRuntime(kernel=SYSTEM_KERNEL, python="python3", source="system")
+    return GeneratorRuntime(
+        kernel=SYSTEM_KERNEL, python="python3", display_name="Python 3 (Studio)",
+        source="system",
+    )
 
 
 def _config_dirs() -> list[str]:
@@ -269,8 +272,9 @@ def python_kernels() -> list[dict[str, str]]:
         except KernelError:
             continue
         out.append({"name": name, "display_name": rt.display_name})
-    if not any(k["name"] == SYSTEM_KERNEL for k in out):
-        out.insert(0, {"name": SYSTEM_KERNEL, "display_name": "Python 3 (Studio)"})
+    # Studio's own Python first, then the user's environments.
+    out = [k for k in out if k["name"] != SYSTEM_KERNEL]
+    out.insert(0, {"name": SYSTEM_KERNEL, "display_name": "Python 3 (Studio)"})
     return out
 
 
