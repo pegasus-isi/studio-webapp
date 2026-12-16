@@ -742,12 +742,23 @@ async def _run_generate(
     # (`add_env`), since HTCondor gives jobs a clean environment. Settings >
     # Pegasus Options > Workflow secrets is where they come from; without this
     # a workflow needing an API key could not run in Studio at all.
-    from services import workflow_secrets
+    from services import workflow_kernel, workflow_secrets
+
+    # On the kernel a notebook in this project would use (.studio-kernel,
+    # else JupyterLab's default), so what imports in the notebook imports
+    # here (services/workflow_kernel.py).
+    try:
+        runtime = workflow_kernel.resolve(project_dir)
+    except workflow_kernel.KernelError as e:
+        flow._fail("generate", str(e))
+        return False
+    if runtime.source != "system":
+        flow._line("generate", runtime.describe())
 
     code, output = await _capture(
-        ["python3", generator_file, *args],
+        [runtime.python, generator_file, *args],
         cwd=project_dir,
-        env=await workflow_secrets.subprocess_env(),
+        env=await workflow_secrets.subprocess_env(runtime.env),
     )
     _emit_output(flow, "generate", output)
     if code != 0:
