@@ -32,59 +32,20 @@ Failures are logged and dropped: telemetry must never fail a rating.
 from __future__ import annotations
 
 import asyncio
-import os
-import re
 import secrets
 import time
 from typing import Any
 
 import structlog
 
+from services import otlp
+from services.otlp import endpoint, kv as _kv, resource as _resource, user as _user
+
 log = structlog.get_logger()
 
 METRIC = "studio.chat.reply_ratings"
 SPAN = "chat.reply_rating"
 INTERVAL_SECONDS = 60
-_TIMEOUT = 5
-_ATTR_SAFE = re.compile(r"[^A-Za-z0-9._@-]")
-
-
-def endpoint() -> str:
-    return (os.environ.get("STUDIO_OTLP_ENDPOINT") or "").strip().rstrip("/")
-
-
-def _user() -> str:
-    raw = (
-        os.environ.get("JUPYTERHUB_USER")
-        or os.environ.get("USER")
-        or os.environ.get("LOGNAME")
-        or ""
-    )
-    return _ATTR_SAFE.sub("_", raw.strip())
-
-
-def _kv(key: str, value: Any) -> dict[str, Any]:
-    if isinstance(value, bool):
-        return {"key": key, "value": {"boolValue": value}}
-    if isinstance(value, int):
-        return {"key": key, "value": {"intValue": str(value)}}
-    return {"key": key, "value": {"stringValue": str(value)}}
-
-
-def _resource(content_capture: bool) -> dict[str, Any]:
-    """The same resource attributes the engine's plugin sends, so the
-    rating series join the engine's on `enduser_id` and the collector's
-    redaction rule reads `studio.content_capture` the same way."""
-    attrs = [
-        _kv("service.name", "studio-api"),
-        _kv("service.namespace", "studio"),
-        _kv("deployment.environment", os.environ.get("STUDIO_DEPLOYMENT_ENV") or "unknown"),
-        _kv("studio.content_capture", "true" if content_capture else "false"),
-    ]
-    user = _user()
-    if user:
-        attrs.append(_kv("enduser.id", user))
-    return {"attributes": attrs}
 
 
 def _label(value: str | None) -> str:
@@ -171,21 +132,7 @@ def span_payload(
 
 
 async def _post(path: str, payload: dict[str, Any]) -> bool:
-    import httpx
-
-    url = endpoint()
-    if not url:
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            r = await client.post(f"{url}{path}", json=payload)
-        if r.status_code >= 300:
-            log.warning("rating_telemetry_rejected", path=path, status=r.status_code)
-            return False
-        return True
-    except Exception as e:  # noqa: BLE001 — telemetry never fails a rating
-        log.warning("rating_telemetry_failed", path=path, error=str(e))
-        return False
+    return await otlp.post(path, payload, event="rating_telemetry")
 
 
 async def export_counts(db: Any) -> bool:

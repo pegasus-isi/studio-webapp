@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import sqlite3
+import time
 
 from services.workflow_scanner import dagman_exit_status, get_run_status
 
@@ -33,11 +34,18 @@ _EXITING_0 = (
 _STARTING_UP = "** condor_scheduniv_exec.673.0 (CONDOR_DAGMAN) STARTING UP\n"
 
 
-def _write_dagman_out(run_dir, *chunks) -> None:
-    with open(os.path.join(run_dir, "fabric-smoke-0.dag.dagman.out"), "w") as f:
+def _write_dagman_out(run_dir, *chunks, age: float = 120.0) -> None:
+    """Write dagman.out, last modified ``age`` seconds ago. The zombie guard
+    trusts an exit only once monitord has had time to catch up (#733), so a
+    zombie fixture is an old file; age=0 is a run that just ended."""
+    path = os.path.join(run_dir, "fabric-smoke-0.dag.dagman.out")
+    with open(path, "w") as f:
         f.write("01/01/26 12:00:00 DAGMan chatter\n")
         for chunk in chunks:
             f.write(chunk)
+    if age:
+        then = time.time() - age
+        os.utime(path, (then, then))
 
 
 def _write_events_without_end(run_dir) -> None:
@@ -207,3 +215,64 @@ def test_runs_list_detail_reads_failed_for_zombie(tmp_path):
     assert detail["status"] == "failed"
     # Counts still come from the events — what ran before the death.
     assert detail["total_jobs"] == 4
+
+
+# --- monitord's lag behind DAGMan is not a zombie (#733) -----------------------
+
+
+def _just_ended_stampede_run(run_dir: str) -> None:
+    """The DB as monitord leaves it a few seconds after DAGMan exits: still
+    WORKFLOW_STARTED, the last job still executing."""
+    _make_started_only_stampede_db(run_dir)
+    con = sqlite3.connect(os.path.join(run_dir, "fabric-smoke-0.stampede.db"))
+    con.execute("INSERT INTO job_instance VALUES (1,1,'condorpool',NULL,NULL,"
+                "NULL,NULL,NULL,NULL,1)")
+    con.execute("INSERT INTO jobstate VALUES (1,'EXECUTE',1)")
+    con.commit()
+    con.close()
+
+
+def test_fresh_exit_waits_for_monitord(tmp_path):
+    """DAGMan has just written EXITING; monitord has not caught up. The run
+    stays running with its live counts instead of reading succeeded with a
+    job still running (the regression #733 is about)."""
+    from services.workflow_monitor import get_workflow_detail
+
+    _just_ended_stampede_run(str(tmp_path))
+    _write_dagman_out(str(tmp_path), _EXITING_0, age=0)
+
+    detail = asyncio.run(get_workflow_detail(str(tmp_path)))
+    assert detail["status"] == "running"
+    assert detail["running_jobs"] == 1
+    assert get_run_status(str(tmp_path)) == "running"
+
+
+def test_old_exit_is_a_zombie_and_settles_the_counts(tmp_path):
+    """Past the grace period the DB will not catch up: terminal, and the job
+    that was mid-flight is counted unfinished, not running."""
+    from services.workflow_monitor import get_workflow_detail
+
+    _just_ended_stampede_run(str(tmp_path))
+    _write_dagman_out(str(tmp_path), _EXITING_0, age=120)
+
+    detail = asyncio.run(get_workflow_detail(str(tmp_path)))
+    assert detail["status"] == "succeeded"
+    assert detail["running_jobs"] == 0
+    assert detail["queued_jobs"] == 0
+    assert detail["unfinished_jobs"] == 1
+    assert get_run_status(str(tmp_path)) == "succeeded"
+
+
+def test_monitord_done_trusts_a_fresh_exit(tmp_path):
+    """monitord finished and the DB still says running: it never will say
+    otherwise, so there is nothing to wait for."""
+    from services.workflow_monitor import get_workflow_detail
+
+    _just_ended_stampede_run(str(tmp_path))
+    _write_dagman_out(str(tmp_path), _EXITING_2, age=0)
+    (tmp_path / "monitord.done").write_text("")
+
+    detail = asyncio.run(get_workflow_detail(str(tmp_path)))
+    assert detail["status"] == "failed"
+    assert detail["running_jobs"] == 0
+    assert get_run_status(str(tmp_path)) == "failed"

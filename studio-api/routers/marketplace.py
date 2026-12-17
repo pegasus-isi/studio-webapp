@@ -498,6 +498,9 @@ async def add_workflow(workflow_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"git clone failed: {detail}")
 
     log.info("marketplace_workflow_added", id=workflow_id, repo=entry["repo_url"])
+    from services.usage_telemetry import feature
+
+    feature("examples", "added")
     return {
         "status": "added",
         "project_id": workflow_id,

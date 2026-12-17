@@ -99,7 +99,7 @@ describes the security model per deployment.
 - Node.js: 20.x for the Next.js server and npm-installed AI tools. The frontend
   build runs with `NEXT_TELEMETRY_DISABLED=1`.
 - Pegasus WMS and HTCondor: installed from native DEB packages. Pegasus is
-  pinned to the 6.0.0.dev1 deb, a build of pegasus main that includes
+  pinned to the 6.0.0.dev2 deb, a build of pegasus main that includes
   `pegasus-monitor`; that file is republished in place, so bumping
   `PEGASUS_REFRESH` is what pulls the current build past a cached layer.
 - Apptainer: installed from the upstream `.deb`, with `singularity` compatibility.

@@ -276,6 +276,26 @@ CREATE TABLE IF NOT EXISTS feedback_giveups (
     reason          TEXT,   -- stop | error
     tag             TEXT
 );
+
+-- Usage counters sent to the collector (services/usage_telemetry.py): counts
+-- only, never text. Kept here rather than in memory so a pod restart doesn't
+-- start every series again at zero. `labels` is the label set as sorted JSON.
+CREATE TABLE IF NOT EXISTS usage_counts (
+    metric      TEXT NOT NULL,
+    labels      TEXT NOT NULL,
+    n           INTEGER NOT NULL DEFAULT 0,
+    updated_at  TEXT,
+    PRIMARY KEY (metric, labels)
+);
+
+-- Prompts per chat session, counted from the proxied engine path (no text),
+-- for the "asked once and left" share (services/usage_telemetry.py).
+CREATE TABLE IF NOT EXISTS chat_session_turns (
+    session_id  TEXT PRIMARY KEY,
+    prompts     INTEGER NOT NULL DEFAULT 0,
+    first_at    TEXT,
+    last_at     TEXT
+);
 """
 
 
@@ -853,6 +873,71 @@ class Database:
         async with self.db.execute(
             "SELECT rating, model, agent, COUNT(*) AS n FROM message_feedback"
             " GROUP BY rating, model, agent"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [dict(r) for r in rows]
+
+    async def bump_usage(self, metric: str, labels: dict[str, str]) -> None:
+        """Add one to a usage counter (services/usage_telemetry.py)."""
+        await self.db.execute(
+            """INSERT INTO usage_counts (metric, labels, n, updated_at)
+               VALUES (?, ?, 1, ?)
+               ON CONFLICT(metric, labels) DO UPDATE SET
+                   n = n + 1, updated_at = excluded.updated_at""",
+            (metric, json.dumps(labels, sort_keys=True), _now()),
+        )
+        await self.db.commit()
+
+    async def usage_counts(self) -> list[dict[str, Any]]:
+        """[{metric, labels: dict, n}] for every usage counter."""
+        async with self.db.execute(
+            "SELECT metric, labels, n FROM usage_counts"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        out = []
+        for r in rows:
+            try:
+                labels = json.loads(r["labels"])
+            except ValueError:
+                continue
+            if isinstance(labels, dict):
+                out.append({"metric": r["metric"], "labels": labels, "n": r["n"]})
+        return out
+
+    async def bump_chat_session(self, session_id: str) -> None:
+        """One more user prompt in a chat session."""
+        now = _now()
+        await self.db.execute(
+            """INSERT INTO chat_session_turns (session_id, prompts, first_at, last_at)
+               VALUES (?, 1, ?, ?)
+               ON CONFLICT(session_id) DO UPDATE SET
+                   prompts = prompts + 1, last_at = excluded.last_at""",
+            (session_id, now, now),
+        )
+        await self.db.commit()
+
+    async def chat_session_sizes(self) -> dict[str, int]:
+        """Sessions by prompts sent: {"1": n, "2-5": n, "6+": n}."""
+        async with self.db.execute(
+            """SELECT CASE WHEN prompts <= 1 THEN '1'
+                           WHEN prompts <= 5 THEN '2-5'
+                           ELSE '6+' END AS bucket,
+                      COUNT(*) AS n
+               FROM chat_session_turns GROUP BY 1"""
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return {r["bucket"]: r["n"] for r in rows}
+
+    async def failed_run_outcomes(self) -> list[dict[str, Any]]:
+        """Failed runs (feedback episodes) by what happened next, for telemetry:
+        [{category, asked_ai, rerun_status, n}]."""
+        async with self.db.execute(
+            """SELECT failure_category AS category,
+                      asked_ai_at IS NOT NULL AS asked_ai,
+                      rerun_status,
+                      COUNT(*) AS n
+               FROM feedback_episodes
+               GROUP BY 1, 2, 3"""
         ) as cursor:
             rows = await cursor.fetchall()
         return [dict(r) for r in rows]

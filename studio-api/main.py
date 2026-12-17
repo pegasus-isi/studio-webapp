@@ -33,6 +33,7 @@ from routers import (
     settings,
     terminal,
     tools,
+    usage,
     workflows,
 )
 from services.procutil import communicate_or_kill
@@ -120,9 +121,12 @@ async def _reconcile_installed_tools() -> None:
 
         log.info("reconcile_reinstalling", tool_id=tool_id, binary=binary)
         try:
-            # Use npm global prefix from env (set in Dockerfile to /opt/npm-global)
+            # The prefix the installer uses: the image's /opt/npm-global is
+            # root-owned (#639), so this is ~/.npm-global for the pod's uid.
+            from services.tool_env import npm_prefix as _npm_prefix
+
             reconcile_env = os.environ.copy()
-            npm_prefix = os.environ.get("NPM_CONFIG_PREFIX", "/opt/npm-global")
+            npm_prefix = _npm_prefix()
             reconcile_env["NPM_CONFIG_PREFIX"] = npm_prefix
             npm_bin = os.path.join(npm_prefix, "bin")
             if npm_bin not in reconcile_env.get("PATH", ""):
@@ -318,6 +322,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     rating_task = asyncio.create_task(rating_telemetry.run_forever(db))
 
+    # Workflow outcomes and usage counters to the same collector (#728).
+    from services import usage_telemetry
+
+    usage_telemetry.bind(db)
+    usage_task = asyncio.create_task(usage_telemetry.run_forever(db))
+
     # Start the notification engine: watches workflow runs for state changes /
     # failures and fans alerts out to subscribers (SSE). Other code raises
     # alerts via `engine.notify(...)`.
@@ -339,6 +349,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await notification_engine.stop()
     prune_task.cancel()
     rating_task.cancel()
+    usage_task.cancel()
     knowledge_task.cancel()
     for s in terminal_sessions.list_sessions():
         terminal_sessions.kill(s["id"])
@@ -413,6 +424,7 @@ app.include_router(dashboard.router)
 app.include_router(provisioning.router)
 app.include_router(pegasus_bot.router)
 app.include_router(marketplace.router)
+app.include_router(usage.router)
 
 
 @app.get("/api/whoami")

@@ -224,3 +224,33 @@ def test_list_options_are_marked_and_defaults_read_as_typed(tmp_path):
     assert by["tag"]["multiple"] is False
     assert by["name"]["multiple"] is False
     assert by["name"]["default"] == "n"
+
+
+def test_flag_pair_shares_one_default_and_says_what_each_sets(tmp_path):
+    """--quick-mode/--no-quick-mode share a dest: both report the dest's
+    effective default, and each says which value it sets (#741)."""
+    gen = tmp_path / "workflow_generator.py"
+    gen.write_text(
+        "import argparse\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--quick-mode', dest='quick_mode', action='store_true', default=True)\n"
+        "p.add_argument('--no-quick-mode', dest='quick_mode', action='store_false')\n"
+        "p.add_argument('--no-cache', dest='cache', action='store_false')\n"
+        "p.add_argument('--fast', action='store_true')\n"
+        "p.add_argument('--loud', action='store_true')\n"
+        "p.set_defaults(loud=True)\n"
+        "args = p.parse_args()\n"
+    )
+
+    by_flag = {p["flag"]: p for p in _run(str(gen))["params"]}
+    assert by_flag["--quick-mode"]["default"] is True
+    assert by_flag["--no-quick-mode"]["default"] is True
+    assert by_flag["--quick-mode"]["sets"] is True
+    assert by_flag["--no-quick-mode"]["sets"] is False
+    # A lone store_false: on by default, passing it turns it off.
+    assert by_flag["--no-cache"]["default"] is True
+    assert by_flag["--no-cache"]["sets"] is False
+    assert by_flag["--fast"]["default"] is False
+    assert by_flag["--fast"]["sets"] is True
+    # set_defaults() wins over the action's own default.
+    assert by_flag["--loud"]["default"] is True

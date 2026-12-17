@@ -9,6 +9,7 @@ import asyncio
 import glob
 import os
 import re
+import time
 from datetime import datetime
 from typing import Any
 
@@ -383,9 +384,10 @@ def _scan_projects_dir(
 
         # Find submitted runs inside this project (braindump.yml files)
         submitted_runs: list[dict[str, Any]] = []
-        for bd_path in glob.glob(
+        braindumps = glob.glob(
             os.path.join(project_dir, "**", "braindump.yml"), recursive=True
-        ):
+        )
+        for bd_path in braindumps:
             run_dir = os.path.dirname(bd_path)
             if _is_excluded_run_dir(run_dir, extra_excludes):
                 continue
@@ -430,6 +432,10 @@ def _scan_projects_dir(
             "has_workflow_yml": has_workflow_yml,
             "has_container_def": has_container_def,
             "submitted_runs": submitted_runs,
+            # Every run directory a delete would remove, listed or not: one
+            # that is excluded or fails to parse is still deleted with the
+            # project, and the confirm dialog must count it (#740).
+            "runs_on_disk": len(braindumps),
         })
 
     return projects
@@ -640,6 +646,43 @@ def dagman_exit_status(run_dir: str) -> str | None:
     return "removed" if removed else "failed"
 
 
+# How long a DAGMan exit may sit on disk before the zombie guard believes the
+# event stream will never catch up (#733). monitord lags DAGMan by seconds.
+_MONITORD_GRACE_S = 60.0
+
+
+def zombie_exit_status(run_dir: str) -> str | None:
+    """dagman_exit_status(), but only once monitord has had time to catch up.
+
+    The #296 guard overrides a "running" event status with DAGMan's own exit.
+    DAGMan writes EXITING the moment it exits, though, and monitord needs a
+    few more seconds to write the last job states and WORKFLOW_TERMINATED. In
+    that window every *normal* run read terminal with live counts (#733). So
+    trust the verdict only when monitord is done (``monitord.done`` exists:
+    the DB will not change any more) or DAGMan's files have been quiet for
+    longer than monitord ever lags. A real zombie reads running for up to
+    _MONITORD_GRACE_S longer, instead of every run flickering at its end.
+
+    was_removed()/settle_removed() keep using dagman_exit_status() directly:
+    they only refine a status the events already call terminal.
+    """
+    terminal = dagman_exit_status(run_dir)
+    if terminal is None:
+        return None
+    if os.path.exists(os.path.join(run_dir, "monitord.done")):
+        return terminal
+    newest = 0.0
+    for pattern in ("*.dag.dagman.out", "*.dag.dagman.log"):
+        for path in glob.glob(os.path.join(run_dir, pattern)):
+            try:
+                newest = max(newest, os.path.getmtime(path))
+            except OSError:
+                continue
+    if newest and time.time() - newest < _MONITORD_GRACE_S:
+        return None
+    return terminal
+
+
 def was_removed(run_dir: str) -> bool:
     """Whether the run ended because someone took it out of the queue (#687).
 
@@ -710,7 +753,7 @@ def get_run_status(run_dir: str) -> str:
             # sufficient: an abnormal DAGMan death takes monitord with it, so
             # no end event is ever written and the run reads "running"
             # forever (#296). Cross-check that DAGMan is actually alive.
-            terminal = dagman_exit_status(run_dir)
+            terminal = zombie_exit_status(run_dir)
             if terminal:
                 return terminal
         return settle_removed(status, run_dir)

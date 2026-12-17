@@ -108,10 +108,21 @@ if _os.environ.get("STUDIO_ENABLE_PEGASUS_BOT", "1").lower() not in (
     _bot_client_url = _os.environ.get(
         "PEGASUS_BOT_CLIENT_URL", f"{_prefix}/api/pegasus-bot"
     )
-    # LabApp.page_config_data surfaces as PageConfig.getOption(...) in the
-    # JupyterLab frontend. Evaluated at server start, so it sees the per-user
-    # environment (JUPYTERHUB_USER etc.).
-    c.LabApp.page_config_data = {
+    # The server's page_config_data setting surfaces as
+    # PageConfig.getOption(...) in the JupyterLab frontend. Evaluated at server
+    # start, so it sees the per-user environment (JUPYTERHUB_USER etc.).
+    #
+    # Set through ServerApp.tornado_settings, not LabApp.page_config_data:
+    # JupyterLab 4.7 dropped that LabApp trait, and setting it is then a fatal
+    # "Bad config encountered during initialization", so JupyterLab never
+    # started and Notebooks, its terminal and its chat were all dead (#749).
+    # Both 4.6 and 4.7 seed their page config from web_app.settings
+    # ["page_config_data"] (setdefault), which tornado_settings populates.
+    _tornado = dict(c.ServerApp.tornado_settings)
+    _page_config = dict(_tornado.get("page_config_data") or {})
+    _page_config.update({
         "pegasusBotServerUrl": _bot_client_url,
         "pegasusBotUserId": _bot_user,
-    }
+    })
+    _tornado["page_config_data"] = _page_config
+    c.ServerApp.tornado_settings = _tornado

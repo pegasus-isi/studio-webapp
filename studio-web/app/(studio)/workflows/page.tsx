@@ -8,6 +8,7 @@ import { WorkflowDetail } from "@/components/workflows/workflow-detail";
 import { WorkflowProjectDetail } from "@/components/workflows/workflow-project-detail";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
 import { WorkflowPicker } from "@/components/workflows/workflow-picker";
+import { standaloneRuns as splitStandaloneRuns } from "@/lib/workflows/standalone-runs";
 
 export default function WorkflowsPage() {
   const { data: runsData, isLoading: runsLoading, error: runsError } = useWorkflows();
@@ -34,11 +35,10 @@ export default function WorkflowsPage() {
   const projects = projectsData?.projects ?? [];
   const workflows = runsData?.workflows ?? [];
 
-  // Count: projects + standalone runs (runs not already inside a project)
-  const projectRunIds = new Set(
-    projects.flatMap((p) => p.runs.map((r) => r.run_id))
-  );
-  const standaloneRuns = workflows.filter((w) => !projectRunIds.has(w.run_id));
+  // Count: projects + standalone runs (runs not inside a project). Matched by
+  // directory as well as id, so a just-started run doesn't flash under "Other
+  // Runs" before the project list catches up (lib/workflows/standalone-runs).
+  const standaloneRuns = splitStandaloneRuns(workflows, projects);
   const totalCount = projects.length + standaloneRuns.length;
 
   return (

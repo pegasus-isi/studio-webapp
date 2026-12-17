@@ -26,7 +26,11 @@ import { FilePicker } from "@/components/workflows/file-picker";
 
 // Lives in lib/ so vitest covers it (#700); re-exported for existing callers.
 export { buildArgs, type ParamValues } from "@/lib/workflows/build-args";
-import type { ParamValues } from "@/lib/workflows/build-args";
+import {
+  flagChecked,
+  flagValueFromChecked,
+  type ParamValues,
+} from "@/lib/workflows/build-args";
 
 /**
  * Required parameters the user hasn't filled in, as display labels.
@@ -94,14 +98,25 @@ export function ParamField({
       : "optional";
 
   if (param.is_flag || param.type === "boolean") {
+    // A flag's value is what its dest will be, so a store_false flag
+    // (`--no-cache`) is ticked when it will be passed, i.e. value false (#741).
+    const checked = param.is_flag
+      ? flagChecked(param, { [param.dest]: value ?? "" })
+      : Boolean(value);
     return (
       <label htmlFor={id} className="flex items-center gap-2 text-sm text-fg">
         <input
           id={id}
           type="checkbox"
-          checked={Boolean(value)}
+          checked={checked}
           aria-describedby={helpId}
-          onChange={(e) => onChange(e.target.checked)}
+          onChange={(e) =>
+            onChange(
+              param.is_flag
+                ? flagValueFromChecked(param, e.target.checked)
+                : e.target.checked
+            )
+          }
         />
         <span title={param.help}>{label}</span>
       </label>

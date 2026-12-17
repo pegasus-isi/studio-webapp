@@ -6,6 +6,7 @@
  */
 
 import { apiUrl } from "@/lib/urls";
+import type { ProjectDeleteProgress } from "@/lib/workflows/project-delete";
 
 async function request<T>(
   path: string,
@@ -449,6 +450,8 @@ export interface WorkflowProject {
   has_workflow_yml: boolean;
   has_container_def: boolean;
   runs: WorkflowProjectRun[];
+  /** Run directories a delete would remove, including any not in `runs`. */
+  runs_on_disk?: number;
 }
 
 export async function getWorkflowProjects() {
@@ -481,6 +484,9 @@ export interface WorkflowParam {
   default: string | boolean | null;
   required: boolean;
   is_flag: boolean;
+  /** For a flag: what passing it sets its dest to (`false` for store_false).
+   *  Absent from older backends, which only described store_true well. */
+  sets?: boolean | null;
   choices: string[] | null;
   // Phase 3 hints. Optional so a backend that predates them (or an
   // introspection fallback that returns a bare schema) still renders.
@@ -553,6 +559,13 @@ export async function deleteWorkflowProject(projectId: string) {
   return request<{ project_id: string; status: string }>(
     `/workflows/projects/${encodeURIComponent(projectId)}`,
     { method: "DELETE" }
+  );
+}
+
+/** Progress of a running (or just finished) project delete; 404 when none. */
+export async function getProjectDeleteProgress(projectId: string) {
+  return request<ProjectDeleteProgress>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/delete`
   );
 }
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 from services import event_reader, stampede_reader, workflow_scanner
 
@@ -143,5 +144,8 @@ def test_zombie_guard_still_applies_behind_a_native_log(tmp_path, monkeypatch):
         "11/10/26 10:05:00 **** condor_scheduniv_exec.1.0 (condor_DAGMAN) pid 9 "
         "EXITING WITH STATUS 1\n"
     )
+    # Older than monitord's lag, or the guard waits for the DB (#733).
+    then = time.time() - 120
+    os.utime(tmp_path / "wf-0.dag.dagman.out", (then, then))
 
     assert workflow_scanner.get_run_status(str(tmp_path)) == "failed"

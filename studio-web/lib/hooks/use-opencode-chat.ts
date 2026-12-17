@@ -46,6 +46,7 @@ import { useChatStore } from "@/lib/stores/chat-store";
 import { useChatContextStore } from "@/lib/stores/chat-context-store";
 import { useNotebookContextStore } from "@/lib/stores/notebook-context-store";
 import { useOpenCodeStore } from "@/lib/stores/opencode-store";
+import { countUsage, errorKind, isResend, type LastPrompt } from "@/lib/usage";
 
 /** `properties` of an event, as an object we can read fields off. */
 function props(event: RawEvent): Record<string, unknown> {
@@ -132,6 +133,7 @@ export function useOpenCodeChat() {
   // stream handler so a session switch can't have events from the old session
   // landing in the new transcript.
   const sessionRef = useRef<string | undefined>(sessionID);
+  const lastPromptRef = useRef<LastPrompt | undefined>(undefined);
   sessionRef.current = sessionID;
 
   // Bumped to ask for another attempt at creating a session. The effect below
@@ -438,6 +440,10 @@ export function useOpenCodeChat() {
             // isn't always attributable to a session, and a 401 from the
             // gateway is exactly the error the user most needs to see.
             if (p.sessionID && !forThisSession(p.sessionID)) break;
+            const errKind = errorKind(p.error);
+            if (errKind) {
+              countUsage("studio.chat.friction", { event: "turn_error", kind: errKind });
+            }
             dispatch({ kind: "error", error: errorMessage(p.error) });
             dispatch({ kind: "busy", busy: false });
             break;
@@ -503,6 +509,13 @@ export function useOpenCodeChat() {
       const id = sessionRef.current;
       if (!id || !text.trim()) return;
       dispatch({ kind: "error", error: null });
+      // The same prompt again within a few minutes: the last answer didn't
+      // do it. Only the fact is sent (#729); the text stays in this ref.
+      const now = Date.now();
+      if (isResend(lastPromptRef.current, text, now)) {
+        countUsage("studio.chat.friction", { event: "resend", kind: "none" });
+      }
+      lastPromptRef.current = { text, at: now };
       // This transcript lives in the OpenCode session, not the chat store, so
       // addMessage's auto-title never ran and every conversation stayed
       // "New chat" in the switcher. Only the user's own text names it — the

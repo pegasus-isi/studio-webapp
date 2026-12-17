@@ -12,10 +12,13 @@ import {
   useAnalyzeWorkflow,
   useDeleteWorkflow,
   useDeleteWorkflowProject,
+  useProjectDeleteProgress,
   useRenameWorkflowProject,
 } from "@/lib/hooks/use-workflows";
 import type { WorkflowProjectRun } from "@/lib/api/client";
 import { newestFirst } from "@/lib/workflows/run-order";
+import { flagDefault, visibleParams } from "@/lib/workflows/build-args";
+import { projectDeleteLabel, runsToDelete } from "@/lib/workflows/project-delete";
 import * as api from "@/lib/api/client";
 import type { JobFilesSource } from "@/components/workflows/job-files-panel";
 import { AppLink } from "@/components/layout/app-link";
@@ -87,6 +90,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
   const submit = useSubmitWorkflowProject();
   const deleteRun = useDeleteWorkflow();
   const deleteProject = useDeleteWorkflowProject();
+  const deleteProgress = useProjectDeleteProgress(projectId, deleteProject.isPending);
   const renameProject = useRenameWorkflowProject();
   const selectProject = useWorkflowStore((s) => s.selectProject);
   const runAction = useActionToast();
@@ -113,6 +117,10 @@ export function WorkflowProjectDetail({ projectId }: Props) {
     label: string;
   } | null>(null);
   const [confirmDeleteProject, setConfirmDeleteProject] = useState(false);
+  // Counted when the dialog opens: the list refetches while the delete runs,
+  // and the message changing under the user ("1 run", then "6 runs") is part
+  // of what made #740 look broken.
+  const [deleteRunCount, setDeleteRunCount] = useState(0);
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
   const [values, setValues] = useState<ParamValues>({});
@@ -142,7 +150,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
       for (const p of all) {
         if (!(p.dest in next)) {
           next[p.dest] = p.is_flag
-            ? Boolean(p.default)
+            ? flagDefault(p)
             : p.default == null
             ? ""
             : String(p.default);
@@ -363,7 +371,7 @@ export function WorkflowProjectDetail({ projectId }: Props) {
               </p>
             ))}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {planParams.map((p) => (
+              {visibleParams(planParams).map((p) => (
                 <ParamField
                   key={p.dest}
                   param={p}
@@ -530,7 +538,10 @@ export function WorkflowProjectDetail({ projectId }: Props) {
               Rename
             </button>
             <button
-              onClick={() => setConfirmDeleteProject(true)}
+              onClick={() => {
+                setDeleteRunCount(runsToDelete(project));
+                setConfirmDeleteProject(true);
+              }}
               title="Delete this workflow and everything in it"
               className="rounded-md border border-line px-3 py-1.5 text-sm font-medium text-fgmuted hover:border-red-400 hover:text-red-600 dark:hover:text-red-400"
             >
@@ -748,13 +759,14 @@ export function WorkflowProjectDetail({ projectId }: Props) {
           message={
             `This permanently deletes the workflow "${project.name}", its ` +
             `generator and any files you added to it, together with ` +
-            `${project.runs.length} run${project.runs.length === 1 ? "" : "s"} ` +
+            `${deleteRunCount} run${deleteRunCount === 1 ? "" : "s"} ` +
             `and their results. Runs still going will be stopped first. ` +
             `Nothing here can be recovered afterwards.`
           }
           confirmLabel="Delete workflow"
           destructive
           busy={deleteProject.isPending}
+          busyLabel={projectDeleteLabel(deleteProgress.data)}
           onConfirm={handleDeleteProject}
           onCancel={() => setConfirmDeleteProject(false)}
         />

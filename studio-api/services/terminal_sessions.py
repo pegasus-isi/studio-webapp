@@ -21,6 +21,7 @@ import codecs
 import fcntl
 import os
 import pty
+import re
 import signal
 import struct
 import subprocess
@@ -36,6 +37,21 @@ log = structlog.get_logger()
 # reads aren't corrupted); the scrollback is capped in characters.
 SCROLLBACK_CHARS = 200_000
 _READ_CHUNK = 65536
+
+# DEC private modes a full-screen program turns on and is meant to turn off
+# again on exit: mouse tracking and its encodings, focus reporting, and the
+# alternate screen. A program that crashes (opencode died of SIGILL in a hosted
+# pod, #736) leaves them on, and with mouse tracking on xterm.js reports every
+# mouse movement as `ESC[<35;col;rowM`; readline swallows the `ESC[<` and types
+# the rest at the prompt. Bracketed paste (2004) is not here: bash sets and
+# clears that itself around every prompt.
+_STICKY_MODES = frozenset(
+    {9, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 47, 1047, 1049}
+)
+_ALT_SCREEN_MODES = frozenset({47, 1047, 1049})
+_PRIVATE_MODE_RE = re.compile(r"\x1b\[\?([0-9;]+)([hl])")
+# Longest tail of one read kept to match a sequence split across two reads.
+_MODE_SCAN_CARRY = 32
 
 
 class TerminalSession:
@@ -63,14 +79,74 @@ class TerminalSession:
         self._clients: set[asyncio.Queue] = set()
         self._reader_task: asyncio.Task | None = None
 
+        # Only a shell hands the terminal to other programs. In a tool session
+        # the session process *is* the full-screen program, and its modes are
+        # its own for as long as it lives.
+        self.is_shell = type == "bash"
+        self._modes_on: set[int] = set()
+        self._mode_carry = ""
+
     # --- output ---------------------------------------------------------
     def _ingest(self, data: bytes) -> str:
         text = self._decoder.decode(data)
+        if text and self.is_shell:
+            text += self._restore_if_shell_foreground(text)
         if text:
             self._buffer += text
             if len(self._buffer) > SCROLLBACK_CHARS:
                 self._buffer = self._buffer[-SCROLLBACK_CHARS:]
         return text
+
+    def _track_modes(self, text: str) -> None:
+        scan = self._mode_carry + text
+        for m in _PRIVATE_MODE_RE.finditer(scan):
+            on = m.group(2) == "h"
+            for part in m.group(1).split(";"):
+                if not part.isdigit() or int(part) not in _STICKY_MODES:
+                    continue
+                if on:
+                    self._modes_on.add(int(part))
+                else:
+                    self._modes_on.discard(int(part))
+        # Re-scanning the carry re-applies its last few matches in order, which
+        # leaves the state where the previous read left it.
+        self._mode_carry = scan[-_MODE_SCAN_CARRY:]
+
+    def _shell_in_foreground(self) -> bool:
+        """True when the shell itself owns the terminal, i.e. no program it
+        started is running in the foreground. setsid() made the shell's pid
+        its process group."""
+        try:
+            return os.tcgetpgrp(self.master_fd) == self.proc.pid
+        except OSError:
+            return False  # can't tell (fd closed, or a platform that refuses)
+
+    def _restore_if_shell_foreground(self, text: str) -> str:
+        """The "off" sequences for modes a program left on, if the shell has
+        the terminal back; otherwise "".
+
+        They go to attached clients *and* into the scrollback: a live view
+        recovers, and a reload, which replays the scrollback including the
+        dead program's "on" sequences, ends with them off again. While the
+        program is still in the foreground nothing is touched, so reattaching
+        to a running vim or opencode keeps its mouse."""
+        self._track_modes(text)
+        if not self._modes_on or not self._shell_in_foreground():
+            return ""
+        modes = self._modes_on
+        self._modes_on = set()
+        self._mode_carry = ""
+        restore = "".join(
+            f"\x1b[?{n}l" for n in sorted(modes - _ALT_SCREEN_MODES)
+        )
+        if modes & _ALT_SCREEN_MODES:
+            # Leave the alternate screen last, and show the cursor the
+            # program probably hid.
+            restore += "\x1b[?1049l\x1b[?25h"
+        log.info(
+            "terminal_modes_restored", session_id=self.id, modes=sorted(modes)
+        )
+        return restore
 
     def snapshot(self) -> str:
         """Recent output to replay so a (re)attaching client redraws."""
