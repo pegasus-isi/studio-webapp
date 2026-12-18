@@ -23,8 +23,9 @@ the cluster's scratch has its own layout and purge rules).
   (``<label>-0.cache``) lists where Pegasus put every file, scratch included.
   services/rerun.py reads it for outputs that were never copied out, with the
   same freshness rule it applies to the output folder.
-- **Sweeping** (startup, then every 10 minutes). For each project, among the
-  finished runs carrying the mark, only the current copy of each
+- **Sweeping** (startup, then every 10 minutes). Nothing is touched while
+  any run of the project is still going: a re-run stages its reused files in
+  from an older run's scratch. Then, among the runs carrying the mark, only the current copy of each
   intermediate is kept: the one a re-run would reuse (services/rerun.py).
   Usually all of them sit in the newest successful run; after a partial
   re-run, some are still an older run's. Everything else in those scratch
@@ -65,6 +66,14 @@ _SCRATCH_ROOT = "wf-scratch"
 # Run states in which a run's scratch is final. Anything else (running, held,
 # planned, unknown) may still be read or written by a job, so it is left alone.
 _FINISHED = ("succeeded", "failed", "removed")
+
+# States that always mean work is under way, however long it has taken.
+_ACTIVE = ("running", "planning")
+
+# A run in any other unfinished state ("planned", or one the scanner cannot
+# read) counts as about to start only while this young. A plan that is never
+# submitted would otherwise hold a project's cleanup forever.
+_PENDING_GRACE_S = 24 * 3600
 
 
 # ── the switch ───────────────────────────────────────────────────────────
@@ -215,6 +224,18 @@ def _last_run_at(runs: list[str]) -> float:
     return latest
 
 
+def _in_progress(run_dir: str, status: str, now: float) -> bool:
+    if status in _FINISHED:
+        return False
+    if status in _ACTIVE:
+        return True
+    try:
+        age = now - os.stat(run_dir).st_mtime
+    except OSError:
+        return False
+    return age < _PENDING_GRACE_S
+
+
 def sweep(project_dir: str, *, now: float | None = None) -> dict[str, Any]:
     """Apply the retention rules to one project. Never raises.
 
@@ -240,17 +261,24 @@ def sweep(project_dir: str, *, now: float | None = None) -> dict[str, Any]:
         marked = [r for r in runs if kept_by_studio(r)]
         if not marked:
             return result
-        status = {r: get_run_status(r) for r in marked}
-        idle = (now or time.time()) - _last_run_at(runs)
+        # A re-run stages its reused files in from an older run's scratch
+        # while it runs, and the replica file it was planned with names them
+        # by path. Any run of the project still going (Run, the assistant or
+        # a terminal, marked or not) can be reading any kept folder, so
+        # nothing is trimmed or deleted until all of them have finished.
+        status = {r: get_run_status(r) for r in runs}
+        clock = now or time.time()
+        busy = [r for r in runs if _in_progress(r, status[r], clock)]
+        if busy:
+            result["waiting_on"] = [os.path.basename(r) for r in busy]
+            return result
+        idle = clock - _last_run_at(runs)
         current: set[str] = set()
         if enabled(project_dir) and idle < MAX_IDLE_S:
             current = {os.path.realpath(p.path) for p in produced_files(project_dir).values()}
         for run_dir in marked:
             scratch = scratch_dir(run_dir, project_dir)
             if not scratch or not os.path.isdir(scratch):
-                continue
-            # A run still going may be writing here, or about to read.
-            if status[run_dir] not in _FINISHED:
                 continue
             keep = {p for p in current if p.startswith(scratch + os.sep)}
             if keep:

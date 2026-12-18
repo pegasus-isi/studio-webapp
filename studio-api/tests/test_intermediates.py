@@ -152,15 +152,56 @@ def test_a_partial_rerun_keeps_the_older_runs_intermediates(project, monkeypatch
     assert plan.summary()["missing"] == []
 
 
-def test_a_run_still_going_keeps_its_scratch(project, monkeypatch):
+def test_a_run_still_going_holds_the_whole_project(project, monkeypatch):
     intermediates.set_enabled(project, True)
-    _kept_run(project, "run0001", T0)
+    _, old_scratch = _kept_run(project, "run0001", T0)
     _, running_scratch = _kept_run(project, "run0002", T0 + 1000)
     _status(monkeypatch, {"run0002": "running"})
 
-    intermediates.sweep(project, now=T0 + 2000)
-    # run0002 is not finished: untouched, input copies included.
+    result = intermediates.sweep(project, now=T0 + 2000)
+    # Nothing is trimmed or deleted, in either run, until run0002 finishes.
+    assert result["waiting_on"] == ["run0002"]
     assert "raw.csv.gz" in os.listdir(running_scratch)
+    assert "raw.csv.gz" in os.listdir(old_scratch)
+
+
+def test_an_active_rerun_keeps_its_reused_files_even_when_switched_off(project, monkeypatch):
+    # The Codex review case: run0002 (from the assistant, so unmarked) is a
+    # re-run staging station_*.csv in from run0001's scratch. Turning the
+    # switch off must not pull them out from under it.
+    intermediates.set_enabled(project, True)
+    _, kept = _kept_run(project, "run0001", T0)
+    t1 = T0 + 1000
+    _run(project, "run0002", {}, planned=t1 - 10)
+    _status(monkeypatch, {"run0002": "running"})
+    intermediates.set_enabled(project, False)
+
+    intermediates.sweep(project, now=t1 + 100)
+    assert sorted(os.listdir(kept)) == sorted(
+        [f"station_{s}.csv" for s in STATIONS] + ["raw.csv.gz", "prep.py"]
+    )
+
+    _status(monkeypatch, {"run0002": "succeeded"})
+    intermediates.sweep(project, now=t1 + 200)
+    assert not os.path.exists(kept)
+
+
+def test_a_fresh_plan_holds_the_sweep_but_an_abandoned_one_does_not(project, monkeypatch):
+    intermediates.set_enabled(project, True)
+    _, kept = _kept_run(project, "run0001", T0)
+    _run(project, "run0002", {}, planned=T0 + 990)
+    planned = os.path.join(project, "submit", "u", "pegasus", "climate", "run0002")
+    _status(monkeypatch, {"run0002": "planned"})
+    intermediates.set_enabled(project, False)
+
+    now = time.time()
+    os.utime(planned, (now - 600, now - 600))  # planned 10 min ago: about to run
+    assert intermediates.sweep(project, now=now)["waiting_on"] == ["run0002"]
+    assert os.path.isdir(kept)
+
+    os.utime(planned, (now - 3 * 86400, now - 3 * 86400))  # left planned for days
+    intermediates.sweep(project, now=now)
+    assert not os.path.exists(kept)
 
 
 def test_a_failed_newer_run_does_not_cost_the_kept_one(project, monkeypatch):
