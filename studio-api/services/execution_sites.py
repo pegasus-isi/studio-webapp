@@ -418,11 +418,21 @@ def sync_site_arg(
     return out + [str(param.get("flag") or flags[0]), site]
 
 
+#: Generator options naming the site catalog to plan against. Studio chooses
+#: the catalog on Resources (~/.pegasusrc); the gromacs-template generators'
+#: `--hosted-site-catalog` writes one into the project's pegasus.properties,
+#: which pegasus-plan reads first, so a value typed into the run form would
+#: silently override what Resources chose (#770).
+CATALOG_ARG_DESTS = frozenset({"hosted_site_catalog"})
+
+
 def hide_managed_params(params: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The run form without the options Studio sets itself. Offering `-e` beside
     "Where it runs" would be the same question twice, and the two answers
-    disagreeing is exactly the failure being prevented."""
-    return [p for p in params if p.get("dest") not in SITE_ARG_DESTS]
+    disagreeing is exactly the failure being prevented. The same goes for the
+    site catalog, which Resources sets."""
+    managed = SITE_ARG_DESTS | CATALOG_ARG_DESTS
+    return [p for p in params if p.get("dest") not in managed]
 
 
 def plan_output_dir(project_dir: str, output_site: str = "local") -> str | None:
