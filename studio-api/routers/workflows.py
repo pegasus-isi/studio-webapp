@@ -622,9 +622,9 @@ async def get_steps(project_id: str) -> dict:
     From the workflow as last generated; a Run regenerates it first, so the
     step the user picks is looked up again by name in the new one.
 
-    ``reusable`` says whether any earlier run left files a re-run would reuse
-    (#772). Without one, starting from a step still runs every step, so the
-    Run panel does not offer the choice.
+    ``reusable`` says whether starting from some step would skip at least one
+    job, by the same estimate as the preview (#772). When none would, every
+    start point runs every step, so the Run panel does not offer the choice.
     """
     from services import rerun
 
@@ -635,8 +635,8 @@ async def get_steps(project_id: str) -> dict:
         jobs = await loop.run_in_executor(None, rerun.load_workflow, wf)
     except rerun.RerunError as e:
         return {"steps": [], "unavailable": str(e), "reusable": False}
-    produced = await loop.run_in_executor(None, rerun.produced_files, project_dir)
-    return {"steps": rerun.steps(jobs), "unavailable": None, "reusable": bool(produced)}
+    reusable = await loop.run_in_executor(None, rerun.can_reuse, project_dir, jobs)
+    return {"steps": rerun.steps(jobs), "unavailable": None, "reusable": reusable}
 
 
 @router.get("/projects/{project_id}/rerun-preview")

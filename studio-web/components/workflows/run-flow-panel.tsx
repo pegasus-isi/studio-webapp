@@ -315,6 +315,11 @@ export function RunFlowPanel({
     staleTime: 30_000,
     // 404 until the workflow is generated; nothing to offer then.
     retry: false,
+    // A run started from here, a terminal or the assistant finishes long
+    // after this panel loaded. Until something is reusable, look again now
+    // and then so Start from appears without leaving the page (#772).
+    refetchInterval: (q) =>
+      (q.state.data?.steps.length ?? 0) > 1 && !q.state.data?.reusable ? 60_000 : false,
   }).data;
   const workflowSteps = stepsQuery?.steps ?? [];
   // Before any run has left files to reuse, every start point runs every
@@ -334,6 +339,7 @@ export function RunFlowPanel({
       queryClientForKeep.setQueryData(["intermediates", projectId], data);
       // What a re-run can reuse may have just changed.
       queryClientForKeep.invalidateQueries({ queryKey: ["rerun-preview", projectId] });
+      queryClientForKeep.invalidateQueries({ queryKey: ["workflow-steps", projectId] });
     },
   });
   const rerunPreview = useQuery({
@@ -675,6 +681,8 @@ export function RunFlowPanel({
               }
             : prev
         );
+        // A finished flow may have changed what a re-run can reuse.
+        qc.invalidateQueries({ queryKey: ["workflow-steps", projectId] });
         if (parsed.state === "succeeded") {
           const id = String(parsed.run_dir ?? "");
           if (notifiedRef.current !== id) {
@@ -692,7 +700,7 @@ export function RunFlowPanel({
       es.close();
       sourceRef.current = null;
     };
-  }, [projectId, onSubmitted]);
+  }, [projectId, onSubmitted, qc]);
 
   // On mount (and whenever the project changes) ask whether a flow already
   // exists. This is the reattach path: a user who started a run, navigated

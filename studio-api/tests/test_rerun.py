@@ -286,6 +286,17 @@ def test_steps_endpoint_says_reusable_after_a_run(client, api_project):
     assert client.get("/api/workflows/projects/climate/steps").json()["reusable"] is True
 
 
+def test_steps_endpoint_not_reusable_with_only_the_last_steps_output(client, api_project):
+    # summary.pdf alone lets no start point skip anything: aggregate makes it.
+    t0 = 1_000_000.0
+    ok = {"prep_data": (0, t0)}
+    ok.update({f"analyze_{s}": (0, t0 + 100) for s in STATIONS})
+    ok["aggregate"] = (0, t0 + 200)
+    _run(api_project, "run0001", ok, planned=t0 - 10)
+    _output(api_project, "summary.pdf", t0 + 250)
+    assert client.get("/api/workflows/projects/climate/steps").json()["reusable"] is False
+
+
 def test_steps_endpoint_not_reusable_when_outputs_are_gone(client, api_project):
     # A run whose outputs were since deleted leaves nothing to reuse.
     _full_run(api_project)
