@@ -408,3 +408,46 @@ def test_remote_sources_are_not_judged_missing(tmp_path):
         tmp_path, ["file:///nope/station_A.csv", "https://data.example/station_A.csv"]
     )
     assert missing_stage_in_sources(planned) == []
+
+
+def test_every_studio_plan_path_honours_the_switch(tmp_path, monkeypatch, client):
+    """submit_workflow (also the re-plan fallback above) and the Advanced
+    Plan endpoint build their own pegasus-plan command; both keep files."""
+    import asyncio
+
+    import routers.workflows as wf
+    import services.workflow_submitter as ws
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "workflow.yml").write_text("pegasus: '5.0'\njobs: []\n")
+    intermediates.set_enabled(str(project), True)
+    seen: list[list[str]] = []
+
+    async def fake_exec(*cmd, **kw):
+        seen.append(list(cmd))
+
+        class P:
+            returncode = 1
+
+            async def communicate(self):
+                return (b"", b"stubbed planner")
+
+        return P()
+
+    monkeypatch.setattr(ws.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(wf.asyncio, "create_subprocess_exec", fake_exec)
+
+    async def projects():
+        return [{"project_id": "proj", "project_dir": str(project)}]
+
+    monkeypatch.setattr(wf, "discover_projects_async", projects)
+
+    asyncio.run(ws.submit_workflow(str(project), site="compute"))
+    client.post("/api/workflows/projects/proj/plan", json={"site": "compute"})
+
+    assert len(seen) == 2
+    for argv in seen:
+        assert argv[argv.index("--cleanup") + 1] == "none"
+        assert f"-D{intermediates.PROP_KEEP}=true" in argv
+        assert argv[-1].endswith("workflow.yml")

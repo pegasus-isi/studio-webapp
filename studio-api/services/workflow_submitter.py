@@ -83,6 +83,11 @@ async def submit_workflow(
     from services.run_origin import studio_plan_args
 
     cmd += studio_plan_args()
+    # The project's keep-intermediates switch applies to every Studio plan,
+    # not just the one-button Run (services/intermediates.py, #683).
+    from services import intermediates
+
+    cmd += intermediates.plan_args(workflow_dir)
     cmd.append(wf_file)
 
     try:
