@@ -42,10 +42,9 @@ import {
   buildArgs,
   isAdvancedParam,
   missingRequired,
-  paramLabel,
   type ParamValues,
 } from "@/components/workflows/param-field";
-import { flagChanged, flagChecked, visibleParams } from "@/lib/workflows/build-args";
+import { visibleParams } from "@/lib/workflows/build-args";
 import { TONE_TEXT } from "@/lib/tone";
 import { useProvisioningStatus } from "@/lib/hooks/use-dashboard";
 import { useAnnexPin } from "@/components/resources/annex-pin-legacy";
@@ -596,52 +595,6 @@ export function RunFlowPanel({
   }, [values["site"], siteParams]);
   const running = flow?.state === "running";
 
-  // A plain-language recap of the choices that matter, built from the values
-  // the user actually set. Defaults left untouched are omitted: repeating them
-  // buries the two or three lines that are the point.
-  const summary = useMemo(() => {
-    const rows: { label: string; value: string }[] = [];
-    const site = String(values["site"] ?? defaultSite);
-    const siteLabel =
-      sites.find((s) => s.value === site)?.label ?? site;
-    if (hosted && PLACEMENT_SITES.includes(site)) {
-      // One answer, as the form asks one question: the site is implied.
-      rows.push({
-        label: "Compute resources",
-        value: placementForeign
-          ? `${siteLabel}, machines set by the workflow`
-          : PLACEMENTS.find((x) => x.value === placement)?.label ?? placement,
-      });
-    } else {
-      rows.push({ label: "Compute resources", value: siteLabel });
-    }
-    if (gpuSteps.length > 0) {
-      rows.push({
-        label: "GPUs",
-        value: `asked for by ${gpuSteps.length === 1 ? gpuSteps[0] : `${gpuSteps.length} steps`}`,
-      });
-    }
-    if (startFrom) {
-      rows.push({ label: "Starts from", value: `${startFrom}, reusing earlier results` });
-    }
-
-    for (const p of primaryParams) {
-      if (p.is_flag) {
-        // Only a flag moved off its default; one at its default (e.g.
-        // `--quick-mode` with default=True) is not a choice the user made.
-        if (flagChanged(p, values)) {
-          rows.push({ label: paramLabel(p), value: flagChecked(p, values) ? "yes" : "no" });
-        }
-        continue;
-      }
-      const current = String(values[p.dest] ?? "").trim();
-      if (!current) continue;
-      if (p.default != null && current === String(p.default)) continue;
-      rows.push({ label: paramLabel(p), value: current });
-    }
-    return rows;
-  }, [primaryParams, values, sites, defaultSite, hosted, placement, placementForeign, gpuSteps, startFrom]);
-
   // ── attach to the server-side flow ──────────────────────────────────────
 
   const attach = useCallback(() => {
@@ -1091,24 +1044,6 @@ export function RunFlowPanel({
             a changed setting (Settings start collapsed) or the GPU note. With
             every default left, the one row left would repeat the choice
             selected just above it (2026-11 feedback). */}
-        {!running && !siteLoading && summary.length > 1 && (
-          <div className="mt-5 rounded-xl border border-line bg-base p-4">
-            <p className="text-2xs font-semibold uppercase tracking-wider text-fgsubtle">
-              What will happen
-            </p>
-            <dl className="mt-2 space-y-1">
-              {summary.map((row) => (
-                <div key={row.label} className="flex gap-2 text-sm">
-                  <dt className="shrink-0 text-fgmuted">{row.label}:</dt>
-                  <dd className="min-w-0 flex-1 truncate text-fg" title={row.value}>
-                    {row.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-          </div>
-        )}
-
         {missingSecrets.length > 0 && (
           <div className="mt-5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300">
             <p className="font-medium">
