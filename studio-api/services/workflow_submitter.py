@@ -42,7 +42,7 @@ _STOP_POLL_S = 1.0
 
 async def submit_workflow(
     workflow_dir: str,
-    site: str = "condorpool",
+    site: str | None = None,
     output_site: str = "local",
 ) -> dict[str, str]:
     """Plan and submit a Pegasus workflow.
@@ -62,6 +62,10 @@ async def submit_workflow(
             "status": "error",
             "output": f"No workflow file (.yml/.yaml/.dax) found in {workflow_dir}",
         }
+
+    from services.execution_sites import resolve_site
+
+    site = await resolve_site(workflow_dir, site)
 
     cmd = [
         "pegasus-plan",
@@ -133,7 +137,7 @@ async def submit_workflow(
 async def run_planned_workflow(
     workflow_dir: str,
     run_dir: str | None = None,
-    site: str = "condorpool",
+    site: str | None = None,
     output_site: str = "local",
 ) -> dict[str, str]:
     """Submit an already-planned run directory via ``pegasus-run``.
