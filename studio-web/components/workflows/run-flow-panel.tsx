@@ -18,9 +18,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   ProjectParams,
+  RerunPreview,
   RunFlowSnapshot,
   RunFlowStage,
   WorkflowParam,
+  WorkflowStep,
 } from "@/lib/api/client";
 import * as api from "@/lib/api/client";
 import { apiUrl } from "@/lib/urls";
@@ -34,16 +36,15 @@ import {
 import { GlossaryTerm } from "@/components/ui/glossary-term";
 import { AppLink } from "@/components/layout/app-link";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
-import { cn } from "@/lib/utils";
+import { cn, formatBytes } from "@/lib/utils";
 import {
   ParamField,
   buildArgs,
   isAdvancedParam,
   missingRequired,
-  paramLabel,
   type ParamValues,
 } from "@/components/workflows/param-field";
-import { flagChanged, flagChecked, visibleParams } from "@/lib/workflows/build-args";
+import { visibleParams } from "@/lib/workflows/build-args";
 import { TONE_TEXT } from "@/lib/tone";
 import { useProvisioningStatus } from "@/lib/hooks/use-dashboard";
 import { useAnnexPin } from "@/components/resources/annex-pin-legacy";
@@ -227,6 +228,46 @@ function PlacementOption({
   );
 }
 
+function stepList(steps: WorkflowStep[]): string {
+  return steps.map((s) => (s.count > 1 ? `${s.name} (${s.count})` : s.name)).join(", ");
+}
+
+/** What a re-run from a step would do, in plain words. An estimate: the run's
+ *  own plan stage reports what Pegasus actually planned. */
+function RerunPreviewNote({ preview }: { preview: RerunPreview }) {
+  const nothingReused = preview.reused.length === 0;
+  return (
+    <div className="mt-2 space-y-1 text-xs">
+      <p className="text-fg">
+        <span className="text-fgmuted">Runs:</span> {stepList(preview.run)}
+      </p>
+      {nothingReused ? (
+        <p className="text-amber-700 dark:text-amber-400">
+          No results from earlier runs were found for the other steps, so every
+          step will run.
+        </p>
+      ) : (
+        <p className="text-fg">
+          <span className="text-fgmuted">Reuses:</span> {stepList(preview.reused)}
+          {preview.sources.length > 0 && (
+            <span className="text-fgmuted"> (from {preview.sources.join(", ")})</span>
+          )}
+        </p>
+      )}
+      {preview.missing.length > 0 && (
+        <p className="text-amber-700 dark:text-amber-400">
+          {preview.missing.length === 1
+            ? `${preview.missing[0].file} wasn't kept`
+            : `${preview.missing.length} files these steps need weren't kept`}{" "}
+          (it stayed in scratch, which this project doesn&apos;t keep), so{" "}
+          {Array.from(new Set(preview.missing.map((m) => m.step))).join(", ")} runs
+          again too.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function RunFlowPanel({
   projectId,
   params,
@@ -265,6 +306,59 @@ export function RunFlowPanel({
   }).data?.steps ?? [];
   const gpusAvailable =
     (provisioning?.pool?.total_gpus ?? 0) + (provisioning?.annex?.total_gpus ?? 0);
+  // Re-run from a step (#680): "" runs every step. Per run, not saved — the
+  // next Run after a partial one should not silently be partial too.
+  const [startFrom, setStartFrom] = useState("");
+  const stepsQuery = useQuery({
+    queryKey: ["workflow-steps", projectId],
+    queryFn: () => api.getWorkflowSteps(projectId),
+    staleTime: 30_000,
+    // 404 until the workflow is generated; nothing to offer then.
+    retry: false,
+    // The workflow may be generated, and a run finish, from a terminal or
+    // the assistant long after this panel loaded. Until Start from has
+    // something to offer, look again now and then, including while the
+    // workflow does not exist yet (404, no data) or has a single step (#772).
+    refetchInterval: (q) => (q.state.data?.reusable ? false : 60_000),
+  }).data;
+  const workflowSteps = stepsQuery?.steps ?? [];
+  // Before any run has left files to reuse, every start point runs every
+  // step, so the choice is not offered (#772).
+  const canStartLater = workflowSteps.length > 1 && !!stepsQuery?.reusable;
+  // Keep intermediate files for re-runs (#683): per project, saved, hosted only.
+  const queryClientForKeep = useQueryClient();
+  const keepState = useQuery({
+    queryKey: ["intermediates", projectId],
+    queryFn: () => api.getIntermediates(projectId),
+    staleTime: 30_000,
+    retry: false,
+  }).data;
+  const saveKeep = useMutation({
+    mutationFn: (keep: boolean) => api.setIntermediates(projectId, keep),
+    onSuccess: (data) => {
+      queryClientForKeep.setQueryData(["intermediates", projectId], data);
+      // What a re-run can reuse may have just changed.
+      queryClientForKeep.invalidateQueries({ queryKey: ["rerun-preview", projectId] });
+      queryClientForKeep.invalidateQueries({ queryKey: ["workflow-steps", projectId] });
+    },
+  });
+  const rerunPreview = useQuery({
+    queryKey: ["rerun-preview", projectId, startFrom],
+    queryFn: () => api.getRerunPreview(projectId, startFrom),
+    enabled: !!startFrom,
+    retry: false,
+  });
+  // A regenerated workflow may no longer have the step that was picked, and
+  // a hidden choice must not still be sent with the Run.
+  useEffect(() => {
+    if (!startFrom) return;
+    if (
+      (stepsQuery && !canStartLater) ||
+      (workflowSteps.length > 0 && !workflowSteps.some((s) => s.name === startFrom))
+    ) {
+      setStartFrom("");
+    }
+  }, [startFrom, workflowSteps, stepsQuery, canStartLater]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [showTechnical, setShowTechnical] = useState(false);
@@ -532,49 +626,6 @@ export function RunFlowPanel({
   }, [values["site"], siteParams]);
   const running = flow?.state === "running";
 
-  // A plain-language recap of the choices that matter, built from the values
-  // the user actually set. Defaults left untouched are omitted: repeating them
-  // buries the two or three lines that are the point.
-  const summary = useMemo(() => {
-    const rows: { label: string; value: string }[] = [];
-    const site = String(values["site"] ?? defaultSite);
-    const siteLabel =
-      sites.find((s) => s.value === site)?.label ?? site;
-    if (hosted && PLACEMENT_SITES.includes(site)) {
-      // One answer, as the form asks one question: the site is implied.
-      rows.push({
-        label: "Compute resources",
-        value: placementForeign
-          ? `${siteLabel}, machines set by the workflow`
-          : PLACEMENTS.find((x) => x.value === placement)?.label ?? placement,
-      });
-    } else {
-      rows.push({ label: "Compute resources", value: siteLabel });
-    }
-    if (gpuSteps.length > 0) {
-      rows.push({
-        label: "GPUs",
-        value: `asked for by ${gpuSteps.length === 1 ? gpuSteps[0] : `${gpuSteps.length} steps`}`,
-      });
-    }
-
-    for (const p of primaryParams) {
-      if (p.is_flag) {
-        // Only a flag moved off its default; one at its default (e.g.
-        // `--quick-mode` with default=True) is not a choice the user made.
-        if (flagChanged(p, values)) {
-          rows.push({ label: paramLabel(p), value: flagChecked(p, values) ? "yes" : "no" });
-        }
-        continue;
-      }
-      const current = String(values[p.dest] ?? "").trim();
-      if (!current) continue;
-      if (p.default != null && current === String(p.default)) continue;
-      rows.push({ label: paramLabel(p), value: current });
-    }
-    return rows;
-  }, [primaryParams, values, sites, defaultSite, hosted, placement, placementForeign, gpuSteps]);
-
   // ── attach to the server-side flow ──────────────────────────────────────
 
   const attach = useCallback(() => {
@@ -630,6 +681,8 @@ export function RunFlowPanel({
               }
             : prev
         );
+        // A finished flow may have changed what a re-run can reuse.
+        qc.invalidateQueries({ queryKey: ["workflow-steps", projectId] });
         if (parsed.state === "succeeded") {
           const id = String(parsed.run_dir ?? "");
           if (notifiedRef.current !== id) {
@@ -647,7 +700,7 @@ export function RunFlowPanel({
       es.close();
       sourceRef.current = null;
     };
-  }, [projectId, onSubmitted]);
+  }, [projectId, onSubmitted, qc]);
 
   // On mount (and whenever the project changes) ask whether a flow already
   // exists. This is the reattach path: a user who started a run, navigated
@@ -690,7 +743,11 @@ export function RunFlowPanel({
         site: String(values["site"] ?? defaultSite),
         output_site: String(values["output_site"] ?? "local"),
         ...(hosted && !placementForeign ? { placement } : {}),
+        ...(startFrom ? { rerun_from: startFrom } : {}),
       });
+      // Back to "the beginning" for the next Run: a partial run should be
+      // asked for each time, not inherited.
+      setStartFrom("");
       setFlow(snapshot);
       attach();
     } catch (e) {
@@ -970,29 +1027,84 @@ export function RunFlowPanel({
           )}
         </fieldset>
 
-        {/* What pressing Run will actually do. A non-specialist has no way to
-            predict the consequences of a form they only half understand, and
-            "it started something on a cluster" is a bad moment to find out.
-            Values only — no flags, no command line. */}
-        {/* Only when it says something the form doesn't show at a glance:
-            a changed setting (Settings start collapsed) or the GPU note. With
-            every default left, the one row left would repeat the choice
-            selected just above it (2026-11 feedback). */}
-        {!running && !siteLoading && summary.length > 1 && (
-          <div className="mt-5 rounded-xl border border-line bg-base p-4">
-            <p className="text-2xs font-semibold uppercase tracking-wider text-fgsubtle">
-              What will happen
-            </p>
-            <dl className="mt-2 space-y-1">
-              {summary.map((row) => (
-                <div key={row.label} className="flex gap-2 text-sm">
-                  <dt className="shrink-0 text-fgmuted">{row.label}:</dt>
-                  <dd className="min-w-0 flex-1 truncate text-fg" title={row.value}>
-                    {row.value}
-                  </dd>
-                </div>
+        {/* Re-run from a step (#680). Changing the plot at the end of a
+            workflow used to cost a full re-run; this reuses what earlier runs
+            left in the output folder for every step before the chosen one. */}
+        {!running && canStartLater && (
+          <div className="mt-5">
+            <label htmlFor="rerun-from" className="block text-sm font-medium text-fg">
+              Start from
+            </label>
+            <select
+              id="rerun-from"
+              value={startFrom}
+              onChange={(e) => setStartFrom(e.target.value)}
+              className="mt-1 block w-full rounded-md border border-line bg-surface px-2 py-1.5 text-sm text-fg"
+            >
+              <option value="">The beginning: run every step</option>
+              {workflowSteps.map((s) => (
+                <option key={s.name} value={s.name}>
+                  {s.name}
+                  {s.count > 1 ? ` (${s.count} jobs)` : ""}
+                </option>
               ))}
-            </dl>
+            </select>
+            {!startFrom && (
+              <p className="mt-1 text-xs text-fgmuted">
+                Changed only a later step, like a plot? Start there to run it and
+                what follows, reusing earlier results for the rest.
+              </p>
+            )}
+            {startFrom && rerunPreview.isPending && (
+              <p className="mt-1 text-xs text-fgmuted">Checking earlier runs…</p>
+            )}
+            {startFrom && rerunPreview.isError && (
+              <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                {(rerunPreview.error as Error).message}
+              </p>
+            )}
+            {startFrom && rerunPreview.data && (
+              <RerunPreviewNote preview={rerunPreview.data} />
+            )}
+          </div>
+        )}
+
+        {/* Keep intermediate files (#683). Re-running from a middle step
+            needs the files earlier steps made but didn't copy out, which
+            Pegasus deletes during the run. Off by default: the homes share
+            one disk with no per-user quota. */}
+        {!running && keepState?.available && (
+          <div className="mt-4">
+            <label className="flex items-start gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={keepState.enabled}
+                disabled={saveKeep.isPending}
+                onChange={(e) => saveKeep.mutate(e.target.checked)}
+              />
+              <span>
+                Keep intermediate files for re-runs
+                <span className="block text-xs text-fgmuted">
+                  So a later run can start from a middle step. Only the copies a
+                  re-run would use are kept, for up to 30 days without a run.
+                </span>
+              </span>
+            </label>
+            {keepState.kept && (
+              <p className="mt-1 pl-6 text-xs text-fgmuted">
+                Kept from {keepState.kept.runs.join(", ")}, {formatBytes(keepState.kept.bytes)}
+                {keepState.enabled
+                  ? `, cleared after ${new Date(keepState.kept.expires_at).toLocaleDateString()} if no run`
+                  : ", removed shortly"}
+                .
+              </p>
+            )}
+            {saveKeep.isError && (
+              <p className="mt-1 pl-6 text-xs text-red-600 dark:text-red-400">
+                {(saveKeep.error as Error).message}
+              </p>
+            )}
           </div>
         )}
 

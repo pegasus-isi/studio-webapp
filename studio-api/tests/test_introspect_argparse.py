@@ -254,3 +254,43 @@ def test_flag_pair_shares_one_default_and_says_what_each_sets(tmp_path):
     assert by_flag["--fast"]["sets"] is True
     # set_defaults() wins over the action's own default.
     assert by_flag["--loud"]["default"] is True
+
+
+def test_help_text_notes_are_not_used_as_labels(tmp_path):
+    """The gw workflow's options (#770): short first sentences that are notes
+    to the reader, not names, became the field names."""
+    params = _params(
+        tmp_path,
+        "p.add_argument('--approximant', default='IMRPhenomD', help='SPEC.md M2. Other approximants need LAL data')\n"
+        "p.add_argument('--smoke-test', action='store_true', help='SPEC.md W8: one event, coarse bank, no controls')\n"
+        "p.add_argument('--detectors', default='H1 L1', help='Space- or comma-separated. SPEC.md 1.3: V1 is opt-in')\n"
+        "p.add_argument('--tiles', help='See README for the tile list')\n",
+    )
+    assert params["approximant"]["label"] == "Approximant"
+    assert params["smoke_test"]["label"] == "Smoke test"
+    assert params["detectors"]["label"] == "Detectors"
+    assert params["tiles"]["label"] == "Tiles"
+    # The help itself is still shown as the description.
+    assert params["approximant"]["help"].startswith("SPEC.md M2")
+
+
+def test_fields_that_would_share_a_label_use_their_flags(tmp_path):
+    params = _params(
+        tmp_path,
+        "p.add_argument('--skip-controls', action='store_true', help='For iteration only. Forces the report to INCOMPLETE.')\n"
+        "p.add_argument('--skip-spectrograms', action='store_true', help='For iteration only. Forces the report to INCOMPLETE.')\n"
+        "p.add_argument('--out-a', help='Output name')\n"
+        "p.add_argument('--out-b', help='Output name')\n",
+    )
+    assert params["skip_controls"]["label"] == "Skip controls"
+    assert params["skip_spectrograms"]["label"] == "Skip spectrograms"
+    assert params["out_a"]["label"] == "Out a"
+    assert params["out_b"]["label"] == "Out b"
+
+
+def test_a_good_short_help_sentence_still_wins(tmp_path):
+    params = _params(
+        tmp_path,
+        "p.add_argument('--mode', help='How much of the pipeline to build. Default all.')\n",
+    )
+    assert params["mode"]["label"] == "How much of the pipeline to build"

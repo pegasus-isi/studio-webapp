@@ -26,6 +26,7 @@ from services.execution_sites import (
     hide_managed_params,
     execution_sites,
     prime_hosted_catalog,
+    resolve_site,
 )
 from services.generator_introspect import PLAN_PARAMS, introspect_generator
 from services.procutil import communicate_or_kill
@@ -59,7 +60,9 @@ class GenerateRequest(BaseModel):
 class PlanRequest(BaseModel):
     """pegasus-plan options for Plan/Run."""
 
-    site: str = "condorpool"
+    # None plans against the site the Run form would preselect for the project
+    # (execution_sites.resolve_site), not a fixed "condorpool".
+    site: str | None = None
     output_site: str = "local"
     # Run action: the planned run dir (from a prior Plan) to submit via
     # pegasus-run. When omitted, the server locates the newest planned dir.
@@ -84,7 +87,8 @@ class RunFlowRequest(BaseModel):
     """
 
     args: list[str] = Field(default_factory=list)
-    site: str = "condorpool"
+    # None: the project's default site, as the Run form shows it.
+    site: str | None = None
     output_site: str = "local"
     # Rebuild the software environment even when it looks current. The default
     # skips an up-to-date image, which is the slowest avoidable step in a
@@ -96,6 +100,10 @@ class RunFlowRequest(BaseModel):
     # pegasus.properties. None leaves the workflow's setting as it is.
     # "any"/"pool" are older clients' values and mean "elsewhere".
     placement: Literal["annex", "elsewhere", "any", "pool"] | None = None
+    # Re-run from this step (a job name, or a job id), reusing what earlier
+    # runs left in the output folder for every step before it
+    # (services/rerun.py, #680). None runs every step.
+    rerun_from: str | None = None
 
 log = structlog.get_logger()
 
@@ -573,6 +581,7 @@ async def start_run_flow(project_id: str, req: RunFlowRequest) -> dict:
     proj = next((p for p in projects if p["project_id"] == project_id), None)
     if not proj:
         raise HTTPException(status_code=404, detail=f"Project not found: {project_id}")
+    req.site = await resolve_site(proj["project_dir"], req.site)
 
     try:
         flow = manager.start(
@@ -585,12 +594,107 @@ async def start_run_flow(project_id: str, req: RunFlowRequest) -> dict:
             output_site=req.output_site,
             force_build=req.force_build,
             placement=_placement(req),
+            rerun_from=(req.rerun_from or "").strip() or None,
         )
     except RuntimeError as e:
         # 409, not 400: the request is well-formed, the project is just busy.
         raise HTTPException(status_code=409, detail=str(e)) from e
 
     return flow.snapshot()
+
+
+async def _rerun_workflow(project_dir: str) -> str:
+    from services.workflow_submitter import _find_workflow_file
+
+    wf_file = _find_workflow_file(project_dir)
+    if not wf_file:
+        raise HTTPException(
+            status_code=404,
+            detail="This workflow hasn't been generated yet, so it has no steps to pick from.",
+        )
+    return os.path.join(project_dir, wf_file)
+
+
+@router.get("/projects/{project_id}/steps")
+async def get_steps(project_id: str) -> dict:
+    """The steps a run can start from, upstream first (#680).
+
+    From the workflow as last generated; a Run regenerates it first, so the
+    step the user picks is looked up again by name in the new one.
+
+    ``reusable`` says whether starting from some step would skip at least one
+    job, by the same estimate as the preview (#772). When none would, every
+    start point runs every step, so the Run panel does not offer the choice.
+    """
+    from services import rerun
+
+    project_dir = await _project_dir_or_404(project_id)
+    wf = await _rerun_workflow(project_dir)
+    loop = asyncio.get_event_loop()
+    try:
+        jobs = await loop.run_in_executor(None, rerun.load_workflow, wf)
+    except rerun.RerunError as e:
+        return {"steps": [], "unavailable": str(e), "reusable": False}
+    reusable = await loop.run_in_executor(None, rerun.can_reuse, project_dir, jobs)
+    return {"steps": rerun.steps(jobs), "unavailable": None, "reusable": reusable}
+
+
+@router.get("/projects/{project_id}/rerun-preview")
+async def get_rerun_preview(project_id: str, from_step: str = Query(...)) -> dict:
+    """What a re-run from `from_step` would run and reuse (#680).
+
+    An estimate from the workflow as last generated and the files earlier runs
+    left; the Run flow reports what Pegasus actually planned. Writes nothing.
+    """
+    from services import rerun
+
+    project_dir = await _project_dir_or_404(project_id)
+    wf = await _rerun_workflow(project_dir)
+    loop = asyncio.get_event_loop()
+    try:
+        plan = await loop.run_in_executor(
+            None, lambda: rerun.prepare(project_dir, from_step, wf)
+        )
+    except rerun.RerunError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return plan.summary()
+
+
+class IntermediatesRequest(BaseModel):
+    keep: bool
+
+
+@router.get("/projects/{project_id}/intermediates")
+async def get_intermediates(project_id: str) -> dict:
+    """Whether this project keeps intermediate files for re-runs, and what is
+    kept now (services/intermediates.py, #683)."""
+    from services import intermediates
+
+    project_dir = await _project_dir_or_404(project_id)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, intermediates.state, project_dir)
+
+
+@router.put("/projects/{project_id}/intermediates")
+async def set_intermediates(project_id: str, req: IntermediatesRequest) -> dict:
+    """Turn keeping on or off. Off frees what is kept on the next sweep, which
+    runs right away, so the space comes back without waiting."""
+    from services import intermediates
+
+    project_dir = await _project_dir_or_404(project_id)
+    if not intermediates.available():
+        raise HTTPException(
+            status_code=409,
+            detail="Keeping intermediate files is only offered on hosted Studio.",
+        )
+    loop = asyncio.get_running_loop()
+
+    def work() -> dict:
+        intermediates.set_enabled(project_dir, req.keep)
+        intermediates.sweep(project_dir)
+        return intermediates.state(project_dir)
+
+    return await loop.run_in_executor(None, work)
 
 
 class PlacementRequest(BaseModel):
@@ -739,7 +843,8 @@ async def plan_workflow(
             detail="No workflow YAML file found. Run generate first.",
         )
 
-    cmd = ["pegasus-plan", "-s", req.site, "-o", req.output_site]
+    site = await resolve_site(project_dir, req.site)
+    cmd = ["pegasus-plan", "-s", site, "-o", req.output_site]
     from services.execution_sites import plan_output_dir
 
     output_dir = plan_output_dir(project_dir, req.output_site)
@@ -749,6 +854,11 @@ async def plan_workflow(
     from services.run_origin import studio_plan_args
 
     cmd += studio_plan_args()
+    # The project's keep-intermediates switch applies to every Studio plan,
+    # not just the one-button Run (services/intermediates.py, #683).
+    from services import intermediates
+
+    cmd += intermediates.plan_args(project_dir)
     cmd.append(wf_file)
 
     try:
@@ -864,7 +974,7 @@ async def submit_project(
     result = await run_planned_workflow(
         proj["project_dir"],
         run_dir=req.run_dir,
-        site=req.site,
+        site=await resolve_site(proj["project_dir"], req.site),
         output_site=req.output_site,
     )
     await _notify_run_started(result)
@@ -874,7 +984,9 @@ async def submit_project(
 @router.post("/submit")
 async def submit(
     workflow_dir: str = Query(..., description="Path to workflow directory"),
-    site: str = Query("condorpool", description="Execution site"),
+    site: str | None = Query(
+        None, description="Execution site; the project's default when omitted"
+    ),
     output_site: str = Query("local", description="Output site"),
 ) -> dict:
     """Plan and submit a Pegasus workflow."""
@@ -887,7 +999,9 @@ async def submit(
             detail=f"Workflow dir must be inside {WORKSPACE_ROOT}",
         )
 
-    result = await submit_workflow(resolved, site=site, output_site=output_site)
+    result = await submit_workflow(
+        resolved, site=await resolve_site(resolved, site), output_site=output_site
+    )
     await _notify_run_started(result)
     return result
 

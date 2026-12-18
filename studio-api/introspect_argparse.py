@@ -106,6 +106,18 @@ def _infer_type(act: argparse.Action, is_flag: bool) -> str:
     return "text"
 
 
+# A short first sentence of `help` that is a note to the author or the reader,
+# not a name for the field: a pointer into the project's own docs
+# ("SPEC.md M2", "SPEC.md W8: one event…", "§1.3"), a condition ("For
+# iteration only", "Only with --x"), a reference ("See README") or a format
+# hint ("Space- or comma-separated"). Seen on the gw workflow (#770), where
+# they became the names of five fields.
+_NOTE_LABEL = re.compile(
+    r"\.md\b|§|^(for|only|see|note|e\.g\.|i\.e\.)\b|-separated$",
+    re.IGNORECASE,
+)
+
+
 def _label_for(act: argparse.Action) -> str:
     """A human label, preferring the author's help text over the flag name.
 
@@ -121,11 +133,14 @@ def _label_for(act: argparse.Action) -> str:
     help_text = re.sub(r"\s*\(default:.*?\)\s*$", "", help_text).strip()
     # Take the first sentence only.
     first = re.split(r"(?<=[.!?])\s", help_text)[0].strip().rstrip(".")
-    if first and len(first) <= 48:
+    if first and len(first) <= 48 and not _NOTE_LABEL.search(first):
         return first[0].upper() + first[1:]
+    return _flag_label(act, first)
 
-    # Fall back to the flag. Longest option string first, because `--num-subjects`
-    # says more than `-n`.
+
+def _flag_label(act: argparse.Action, first: str = "") -> str:
+    """A label from the flag itself. Longest option string first, because
+    `--num-subjects` says more than `-n`."""
     for candidate in sorted(act.option_strings, key=len, reverse=True) + [act.dest]:
         pretty = candidate.lstrip("-").replace("-", " ").replace("_", " ").strip()
         # A generator that declares only a short flag (`-s`) alongside help text
@@ -215,11 +230,22 @@ def _schema_from_parser(parser: argparse.ArgumentParser) -> dict:
             # keep rendering every parameter as a text input.
             "type": _infer_type(act, is_flag),
             "label": _label_for(act),
+            "_act": act,
             "advanced": _is_advanced(act.dest, bool(act.required)),
             # Space- or comma-separated values, sent as separate tokens after
             # one flag (`--x 1 7 30`).
             "multiple": multiple,
         })
+    # Two fields with the same name can't be told apart in the form (the gw
+    # workflow's --skip-controls and --skip-spectrograms were both "For
+    # iteration only"); those fall back to their flags, which differ.
+    seen: dict[str, int] = {}
+    for p in params:
+        seen[p["label"]] = seen.get(p["label"], 0) + 1
+    for p in params:
+        act = p.pop("_act")
+        if seen[p["label"]] > 1:
+            p["label"] = _flag_label(act)
     return {"params": params, "mutex_required": mutex_required}
 
 

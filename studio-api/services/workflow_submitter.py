@@ -42,7 +42,7 @@ _STOP_POLL_S = 1.0
 
 async def submit_workflow(
     workflow_dir: str,
-    site: str = "condorpool",
+    site: str | None = None,
     output_site: str = "local",
 ) -> dict[str, str]:
     """Plan and submit a Pegasus workflow.
@@ -63,6 +63,10 @@ async def submit_workflow(
             "output": f"No workflow file (.yml/.yaml/.dax) found in {workflow_dir}",
         }
 
+    from services.execution_sites import resolve_site
+
+    site = await resolve_site(workflow_dir, site)
+
     cmd = [
         "pegasus-plan",
         "--dir", SUBMIT_BASE,
@@ -79,6 +83,11 @@ async def submit_workflow(
     from services.run_origin import studio_plan_args
 
     cmd += studio_plan_args()
+    # The project's keep-intermediates switch applies to every Studio plan,
+    # not just the one-button Run (services/intermediates.py, #683).
+    from services import intermediates
+
+    cmd += intermediates.plan_args(workflow_dir)
     cmd.append(wf_file)
 
     try:
@@ -133,7 +142,7 @@ async def submit_workflow(
 async def run_planned_workflow(
     workflow_dir: str,
     run_dir: str | None = None,
-    site: str = "condorpool",
+    site: str | None = None,
     output_site: str = "local",
 ) -> dict[str, str]:
     """Submit an already-planned run directory via ``pegasus-run``.
@@ -158,6 +167,15 @@ async def run_planned_workflow(
             and not _is_submitted(candidate)
         ):
             target = candidate
+            gone = missing_stage_in_sources(candidate)
+            if gone:
+                # Planned against files that have since been deleted (kept
+                # intermediates swept, #683): submitting would fail at
+                # stage-in, so plan again from what exists now.
+                log.info(
+                    "planned_run_inputs_gone", run_dir=candidate, missing=gone[:10],
+                )
+                target = None
 
     # No reusable planned dir (no Plan handshake for this run, or it was
     # already submitted) — plan and submit a fresh run. We never re-run an
@@ -589,6 +607,39 @@ def _newest_run_dir(workflow_dir: str) -> str | None:
         if time.time() - mtime < 600:
             candidates.append((mtime, os.path.dirname(bd)))
     return max(candidates)[1] if candidates else None
+
+
+def missing_stage_in_sources(run_dir: str) -> list[str]:
+    """LFNs a planned run would stage in from local files that no longer exist.
+
+    A plan fixes its stage-in sources by path when it is made. A re-run's
+    reused files are paths into an older run's kept scratch
+    (services/intermediates.py, #683), which the sweep deletes once nothing
+    is running; a plan left unsubmitted past the sweep's grace period would
+    then fail at stage-in. Only ``file://`` sources are checked, and a
+    transfer counts as missing only when every one of its sources is a local
+    file that is gone: a remote URL cannot be checked from here.
+    """
+    import json
+
+    missing: list[str] = []
+    for path in _glob.glob(os.path.join(run_dir, "**", "stage_in_*.in"), recursive=True):
+        try:
+            with open(path, encoding="utf-8") as f:
+                transfers = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(transfers, list):
+            continue
+        for t in transfers:
+            if not isinstance(t, dict):
+                continue
+            urls = [u.get("url", "") for u in t.get("src_urls") or [] if isinstance(u, dict)]
+            if not urls or not all(u.startswith("file://") for u in urls):
+                continue
+            if not any(os.path.exists(u[len("file://"):]) for u in urls):
+                missing.append(str(t.get("lfn", "")))
+    return missing
 
 
 def _is_submitted(run_dir: str) -> bool:
