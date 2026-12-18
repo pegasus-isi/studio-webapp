@@ -338,3 +338,73 @@ def test_run_flow_plans_with_no_cleanup_when_kept(tmp_path, monkeypatch):
     assert argv[argv.index("--cleanup") + 1] == "none"
     assert f"-D{intermediates.PROP_KEEP}=true" in argv
     assert argv[-1].endswith("workflow.yml")
+
+
+# ── a saved plan whose reused files were swept ───────────────────────────
+
+
+def _planned_with_stage_in(tmp_path, src_urls: list[str]) -> str:
+    planned = tmp_path / "submit" / "run0009"
+    (planned / "00" / "00").mkdir(parents=True)
+    (planned / "braindump.yml").write_text("x: 1\n")
+    import json as _json
+
+    (planned / "00" / "00" / "stage_in_remote_local_0_0.in").write_text(_json.dumps([{
+        "type": "transfer", "linkage": "input", "lfn": "station_A.csv", "id": 1,
+        "src_urls": [{"site_label": "local", "url": u, "priority": 100} for u in src_urls],
+        "dest_urls": [{"site_label": "local", "url": "file:///scratch/station_A.csv"}],
+    }]))
+    return str(planned)
+
+
+def _drive_run(monkeypatch, workflow_dir: str, run_dir: str) -> dict:
+    import asyncio
+
+    import services.workflow_submitter as ws
+
+    ran: dict = {}
+
+    async def fake_exec(*cmd, **kw):
+        ran["pegasus_run"] = cmd[-1]
+
+        class P:
+            returncode = 0
+
+            async def communicate(self):
+                return (b"", b"")
+
+        return P()
+
+    async def fake_submit(workflow_dir, **kw):
+        ran["fresh_plan"] = True
+        return {"status": "submitted", "run_dir": "fresh", "output": ""}
+
+    monkeypatch.setattr(ws.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(ws, "submit_workflow", fake_submit)
+    asyncio.run(ws.run_planned_workflow(workflow_dir, run_dir=run_dir))
+    return ran
+
+
+def test_a_saved_plan_whose_reused_files_were_swept_is_planned_again(tmp_path, monkeypatch):
+    gone = tmp_path / "wf-scratch" / "run0001" / "station_A.csv"
+    planned = _planned_with_stage_in(tmp_path, [f"file://{gone}"])
+    ran = _drive_run(monkeypatch, str(tmp_path), planned)
+    assert ran == {"fresh_plan": True}
+
+
+def test_a_saved_plan_with_its_inputs_present_is_submitted_as_is(tmp_path, monkeypatch):
+    present = tmp_path / "wf-scratch" / "run0001" / "station_A.csv"
+    present.parent.mkdir(parents=True)
+    present.write_text("x")
+    planned = _planned_with_stage_in(tmp_path, [f"file://{present}"])
+    ran = _drive_run(monkeypatch, str(tmp_path), planned)
+    assert ran == {"pegasus_run": planned}
+
+
+def test_remote_sources_are_not_judged_missing(tmp_path):
+    from services.workflow_submitter import missing_stage_in_sources
+
+    planned = _planned_with_stage_in(
+        tmp_path, ["file:///nope/station_A.csv", "https://data.example/station_A.csv"]
+    )
+    assert missing_stage_in_sources(planned) == []
