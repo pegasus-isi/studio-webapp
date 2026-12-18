@@ -706,6 +706,29 @@ export async function getRerunPreview(projectId: string, fromStep: string) {
   );
 }
 
+/** Keeping a project's intermediate files so a re-run can start mid-workflow
+ *  (studio-api services/intermediates.py, #683). Hosted Studio only. */
+export interface IntermediatesState {
+  available: boolean;
+  enabled: boolean;
+  /** Runs whose scratch holds kept files (oldest first), their total size,
+   *  and when they go if the project has no further run. */
+  kept: { runs: string[]; bytes: number; expires_at: string } | null;
+}
+
+export async function getIntermediates(projectId: string) {
+  return request<IntermediatesState>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/intermediates`
+  );
+}
+
+export async function setIntermediates(projectId: string, keep: boolean) {
+  return request<IntermediatesState>(
+    `/workflows/projects/${encodeURIComponent(projectId)}/intermediates`,
+    { method: "PUT", body: JSON.stringify({ keep }) }
+  );
+}
+
 export interface PlacementState {
   /** null when the workflow sets its own requirements (`foreign`). */
   placement: Placement | null;

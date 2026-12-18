@@ -317,6 +317,26 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as e:  # noqa: BLE001 — never block startup
         log.warning("placement_default_failed", error=str(e))
 
+    # Kept intermediate files (#683): only the newest successful run of each
+    # opted-in project keeps its scratch; older ones are deleted, and all of
+    # it after 30 days with no run. A first pass at startup, then every 10 min.
+    async def _sweep_intermediates() -> None:
+        from services import intermediates
+        from services.workflow_scanner import discover_projects_async
+
+        if not intermediates.available():
+            return
+        loop = asyncio.get_running_loop()
+        while True:
+            try:
+                dirs = [p["project_dir"] for p in await discover_projects_async()]
+                await loop.run_in_executor(None, intermediates.sweep_all, dirs)
+            except Exception as e:  # noqa: BLE001 — retry on the next pass
+                log.warning("intermediates_sweep_loop_failed", error=str(e))
+            await asyncio.sleep(600)
+
+    intermediates_task = asyncio.create_task(_sweep_intermediates())
+
     # Chat reply ratings to the collector, if there is one (Grafana gauge).
     from services import rating_telemetry
 
@@ -348,6 +368,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Cleanup terminal sessions and running tool processes
     await notification_engine.stop()
     prune_task.cancel()
+    intermediates_task.cancel()
     rating_task.cancel()
     usage_task.cancel()
     knowledge_task.cancel()

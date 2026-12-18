@@ -655,6 +655,43 @@ async def get_rerun_preview(project_id: str, from_step: str = Query(...)) -> dic
     return plan.summary()
 
 
+class IntermediatesRequest(BaseModel):
+    keep: bool
+
+
+@router.get("/projects/{project_id}/intermediates")
+async def get_intermediates(project_id: str) -> dict:
+    """Whether this project keeps intermediate files for re-runs, and what is
+    kept now (services/intermediates.py, #683)."""
+    from services import intermediates
+
+    project_dir = await _project_dir_or_404(project_id)
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, intermediates.state, project_dir)
+
+
+@router.put("/projects/{project_id}/intermediates")
+async def set_intermediates(project_id: str, req: IntermediatesRequest) -> dict:
+    """Turn keeping on or off. Off frees what is kept on the next sweep, which
+    runs right away, so the space comes back without waiting."""
+    from services import intermediates
+
+    project_dir = await _project_dir_or_404(project_id)
+    if not intermediates.available():
+        raise HTTPException(
+            status_code=409,
+            detail="Keeping intermediate files is only offered on hosted Studio.",
+        )
+    loop = asyncio.get_running_loop()
+
+    def work() -> dict:
+        intermediates.set_enabled(project_dir, req.keep)
+        intermediates.sweep(project_dir)
+        return intermediates.state(project_dir)
+
+    return await loop.run_in_executor(None, work)
+
+
 class PlacementRequest(BaseModel):
     site: str
     placement: Literal["annex", "elsewhere", "any", "pool"]
@@ -812,6 +849,11 @@ async def plan_workflow(
     from services.run_origin import studio_plan_args
 
     cmd += studio_plan_args()
+    # The project's keep-intermediates switch applies to every Studio plan,
+    # not just the one-button Run (services/intermediates.py, #683).
+    from services import intermediates
+
+    cmd += intermediates.plan_args(project_dir)
     cmd.append(wf_file)
 
     try:

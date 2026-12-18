@@ -232,8 +232,10 @@ whose results already exist, but only if it is told where they are, and a plain
    which are reused, and the `pegasus-plan` command (with
    `--inherited-rc-files`).
 4. Tell the user what it reports before running, including any `missing`
-   inputs: those steps run again because their outputs were never copied to
-   the output folder, and that is expected, not an error.
+   inputs: those steps run again because their outputs were never kept
+   (not copied to the output folder, and the project doesn't keep
+   intermediate files), and that is expected, not an error. The user can turn
+   on "Keep intermediate files" in the Run panel so the next run keeps them.
 5. Run the returned command from the project directory, with `$SITE` set as
    above.
 

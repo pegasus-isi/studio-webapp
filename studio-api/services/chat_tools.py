@@ -378,9 +378,15 @@ async def _prepare_rerun(project_id: str | None, from_step: Any) -> str:
         return f"Error: {e}"
 
     output_dir = plan_output_dir(project_dir) or ""
+    # The project's "keep intermediate files" switch applies to the agent's
+    # re-run too, or the next re-run could not start mid-workflow (#683).
+    from services import intermediates
+
+    keep = " ".join(intermediates.plan_args(project_dir))
     command = (
         f'pegasus-plan --dir {SUBMIT_BASE} -s "$SITE" -o local'
         + (f' --output-dir "{output_dir}"' if output_dir else "")
+        + (f" {keep}" if keep else "")
         + f' --inherited-rc-files "{rc}" --submit "{wf_path}"'
     )
     payload = plan.summary()
@@ -393,7 +399,9 @@ async def _prepare_rerun(project_id: str | None, from_step: Any) -> str:
                 "Run the command from project_dir with $SITE set as for any"
                 " plan here. 'run' and 'reused' are an estimate; the planned"
                 " DAG is the final word. Steps listed under 'missing' run again"
-                " because their outputs weren't copied to the output folder."
+                " because their outputs weren't kept: not copied to the output"
+                " folder, and the project doesn't keep intermediate files (the"
+                " user can turn that on in the Run panel)."
             ),
         }
     )

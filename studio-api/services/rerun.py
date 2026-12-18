@@ -33,9 +33,12 @@ disk is reused only if it was written after that job started — a stage-out
 that failed, or a file from an older run that a newer one should have
 replaced, is not.
 
-Only staged-out outputs can be found this way: intermediates live in the
-staging site's scratch and the default cleanup deletes them, so a re-run
-starting mid-workflow may need the steps that made them. The preview says so.
+Staged-out outputs are found in the output folder. Intermediates live in the
+staging site's scratch, which the default cleanup deletes during the run; a
+project that keeps them (services/intermediates.py, #683) leaves the newest
+successful run's scratch in place, and they are found there through the
+planner's cache file. Otherwise a re-run starting mid-workflow may need the
+steps that made them, and the preview says so.
 
 Pegasus's pruning, measured on 6.0.0.dev1 and mirrored by `_simulate()`:
 a job is dropped when all its outputs are listed; a job whose children were
@@ -296,6 +299,8 @@ def produced_files(project_dir: str) -> dict[str, Produced]:
     from services.run_outputs import resolve_output_dir
     from services.workflow_scanner import project_roots
 
+    from services.intermediates import cached_paths
+
     owner: dict[str, tuple[Produced, float]] = {}
     for run_dir in project_runs(project_dir):
         jobs = _run_workflow(run_dir)
@@ -307,23 +312,35 @@ def produced_files(project_dir: str) -> dict[str, Produced]:
         out_dir, how = resolve_output_dir(run_dir, project_roots())
         # A guessed directory ("convention") proves nothing about where this
         # run's files went.
-        if not out_dir or how != "catalog":
-            continue
+        if how != "catalog":
+            out_dir = None
+        # Where the planner put this run's files, scratch included (#683).
+        # Read only when some output stayed in scratch.
+        scratch: dict[str, str] | None = None
         for jid, started in ok.items():
             job = jobs.get(jid)
             if not job:
                 continue
             for lfn, staged in job.outputs.items():
                 if staged:
-                    owner[lfn] = (
-                        Produced(
-                            lfn=lfn,
-                            path=os.path.join(out_dir, lfn),
-                            run_name=os.path.basename(run_dir),
-                            job_id=jid,
-                        ),
-                        started,
-                    )
+                    if not out_dir:
+                        continue
+                    path = os.path.join(out_dir, lfn)
+                else:
+                    if scratch is None:
+                        scratch = cached_paths(run_dir)
+                    path = scratch.get(lfn, "")
+                    if not path:
+                        continue
+                owner[lfn] = (
+                    Produced(
+                        lfn=lfn,
+                        path=path,
+                        run_name=os.path.basename(run_dir),
+                        job_id=jid,
+                    ),
+                    started,
+                )
 
     current: dict[str, Produced] = {}
     for lfn, (p, started) in owner.items():

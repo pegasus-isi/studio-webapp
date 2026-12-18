@@ -1097,6 +1097,14 @@ async def _run_plan(
     from services.run_origin import studio_plan_args
 
     argv += studio_plan_args()
+    # Keep this run's intermediates for a later re-run, when the project asks
+    # to (services/intermediates.py, #683).
+    from services import intermediates
+
+    keep = intermediates.plan_args(project_dir)
+    if keep:
+        argv += keep
+        flow._line("plan", "Keeping intermediate files so a later run can start mid-workflow.")
     if rerun_rc:
         # Lower priority than the workflow's own replica catalog: it can add
         # locations for earlier outputs, never override one the user wrote.
@@ -1188,8 +1196,8 @@ async def _prepare_rerun(
     for m in summary["missing"]:
         flow._line(
             "plan",
-            f"{m['file']} from step {m['step']} wasn't kept (only files "
-            "copied to the output folder are), so that step runs again too.",
+            f"{m['file']} from step {m['step']} wasn't kept, so that step "
+            "runs again too.",
         )
     log.info(
         "run_flow_rerun_prepared",
