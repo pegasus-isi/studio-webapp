@@ -309,13 +309,17 @@ export function RunFlowPanel({
   // Re-run from a step (#680): "" runs every step. Per run, not saved — the
   // next Run after a partial one should not silently be partial too.
   const [startFrom, setStartFrom] = useState("");
-  const workflowSteps = useQuery({
+  const stepsQuery = useQuery({
     queryKey: ["workflow-steps", projectId],
     queryFn: () => api.getWorkflowSteps(projectId),
     staleTime: 30_000,
     // 404 until the workflow is generated; nothing to offer then.
     retry: false,
-  }).data?.steps ?? [];
+  }).data;
+  const workflowSteps = stepsQuery?.steps ?? [];
+  // Before any run has left files to reuse, every start point runs every
+  // step, so the choice is not offered (#772).
+  const canStartLater = workflowSteps.length > 1 && !!stepsQuery?.reusable;
   // Keep intermediate files for re-runs (#683): per project, saved, hosted only.
   const queryClientForKeep = useQueryClient();
   const keepState = useQuery({
@@ -338,12 +342,17 @@ export function RunFlowPanel({
     enabled: !!startFrom,
     retry: false,
   });
-  // A regenerated workflow may no longer have the step that was picked.
+  // A regenerated workflow may no longer have the step that was picked, and
+  // a hidden choice must not still be sent with the Run.
   useEffect(() => {
-    if (startFrom && workflowSteps.length > 0 && !workflowSteps.some((s) => s.name === startFrom)) {
+    if (!startFrom) return;
+    if (
+      (stepsQuery && !canStartLater) ||
+      (workflowSteps.length > 0 && !workflowSteps.some((s) => s.name === startFrom))
+    ) {
       setStartFrom("");
     }
-  }, [startFrom, workflowSteps]);
+  }, [startFrom, workflowSteps, stepsQuery, canStartLater]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [showTechnical, setShowTechnical] = useState(false);
@@ -1013,7 +1022,7 @@ export function RunFlowPanel({
         {/* Re-run from a step (#680). Changing the plot at the end of a
             workflow used to cost a full re-run; this reuses what earlier runs
             left in the output folder for every step before the chosen one. */}
-        {!running && workflowSteps.length > 1 && (
+        {!running && canStartLater && (
           <div className="mt-5">
             <label htmlFor="rerun-from" className="block text-sm font-medium text-fg">
               Start from

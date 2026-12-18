@@ -695,7 +695,7 @@ export interface RerunPreview {
 }
 
 export async function getWorkflowSteps(projectId: string) {
-  return request<{ steps: WorkflowStep[]; unavailable: string | null }>(
+  return request<{ steps: WorkflowStep[]; unavailable: string | null; reusable: boolean }>(
     `/workflows/projects/${encodeURIComponent(projectId)}/steps`
   );
 }
