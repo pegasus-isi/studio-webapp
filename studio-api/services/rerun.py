@@ -43,7 +43,18 @@ steps that made them, and the preview says so.
 Pegasus's pruning, measured on 6.0.0.dev1 and mirrored by `_simulate()`:
 a job is dropped when all its outputs are listed; a job whose children were
 all dropped is dropped too, unless one of its own staged-out outputs is
-missing (it is a deliverable, so it runs). The preview is an estimate made
+missing (it is a deliverable, so it runs).
+
+That first rule needs *every* output listed, intermediates included. A step
+that wrote one file to the output folder and one to scratch (the gw
+workflow's condition_strain: a ``.json`` summary and a ``.hdf5``) therefore
+ran again whenever its scratch copy was gone, even with every job reading the
+``.hdf5`` skipped, and pulled its own parents back in with it (#775). So an
+intermediate nothing left in the plan reads, whose step has no missing
+deliverable, is listed too, at a path under ``.studio/reuse/not-kept/`` that
+does not exist. No remaining job reads it, so Pegasus never stages it; if
+that ever changed, the transfer would fail on the missing file rather than
+use something wrong. The preview is an estimate made
 before Generate; the planned DAG is the final word, and the Run flow reports
 what Pegasus actually planned.
 """
@@ -108,6 +119,9 @@ class RerunPlan:
     missing: list[dict[str, str]]  # inputs to re-run steps nobody kept
     entries: list[Produced]
     jobs: dict[str, Job]
+    # Intermediates nothing left in the plan reads, listed only so Pegasus
+    # can drop the step that made them (#775). Never on disk.
+    unneeded: list[str] = field(default_factory=list)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -366,8 +380,8 @@ def prepare(project_dir: str, from_step: str, workflow_file: str) -> RerunPlan:
             f"This workflow has no step named {from_step!r}. Its steps are: {names}."
         )
     rerun = _downstream(jobs, start)
-    entries, dropped = _reuse(jobs, rerun, produced_files(project_dir))
-    listed = {e.lfn for e in entries}
+    entries, unneeded, dropped = _reuse(jobs, rerun, produced_files(project_dir))
+    listed = {e.lfn for e in entries} | set(unneeded)
     run = [j for j in _topological(jobs) if j not in dropped]
     reused = [j for j in _topological(jobs) if j in dropped]
 
@@ -388,14 +402,18 @@ def prepare(project_dir: str, from_step: str, workflow_file: str) -> RerunPlan:
             missing.append({"file": lfn, "step": jobs[producer[lfn]].name})
     return RerunPlan(
         from_step=from_step, run=run, reused=reused, missing=missing,
-        entries=entries, jobs=jobs,
+        entries=entries, jobs=jobs, unneeded=unneeded,
     )
 
 
 def _reuse(
     jobs: dict[str, Job], rerun: set[str], produced: dict[str, Produced]
-) -> tuple[list[Produced], set[str]]:
-    """The files a re-run of `rerun` would list for reuse, and the jobs dropped."""
+) -> tuple[list[Produced], list[str], set[str]]:
+    """What a re-run of `rerun` lists for the planner, and the jobs it drops.
+
+    Returns the files reused, the intermediates listed only so their step can
+    be dropped (the module docstring, #775), and the dropped job ids.
+    """
     fresh = {lfn for j in rerun for lfn in jobs[j].outputs}
     entries = [
         produced[lfn]
@@ -404,7 +422,29 @@ def _reuse(
         for lfn in sorted(jobs[jid].outputs)
         if lfn in produced and lfn not in fresh
     ]
-    return entries, _simulate(jobs, rerun, {e.lfn for e in entries})
+    listed = {e.lfn for e in entries}
+    unneeded: list[str] = []
+    # Listing one step's dead intermediates drops it, which can leave its
+    # parents' intermediates unread too, so repeat until nothing changes.
+    while True:
+        dropped = _simulate(jobs, rerun, listed)
+        read = {lfn for j in jobs.values() if j.id not in dropped for lfn in j.inputs}
+        added: list[str] = []
+        for jid in _topological(jobs):
+            if jid in rerun or jid in dropped:
+                continue
+            missing = [o for o in sorted(jobs[jid].outputs) if o not in listed]
+            # A missing deliverable means the step really has to run; so does
+            # one whose output something still in the plan reads.
+            if not missing or any(jobs[jid].outputs[o] for o in missing):
+                continue
+            if any(o in read for o in missing):
+                continue
+            added.extend(missing)
+        if not added:
+            return entries, unneeded, dropped
+        unneeded.extend(added)
+        listed.update(added)
 
 
 def can_reuse(project_dir: str, jobs: dict[str, Job]) -> bool:
@@ -421,7 +461,7 @@ def can_reuse(project_dir: str, jobs: dict[str, Job]) -> bool:
         return False
     for step in steps(jobs):
         start = {j.id for j in jobs.values() if j.name == step["name"]}
-        _entries, dropped = _reuse(jobs, _downstream(jobs, start), produced)
+        _entries, _unneeded, dropped = _reuse(jobs, _downstream(jobs, start), produced)
         if dropped:
             return True
     return False
@@ -459,6 +499,13 @@ def write_rc(project_dir: str, plan: RerunPlan) -> str:
     ]
     for e in plan.entries:
         lines.append(f'{_q(e.lfn)} {_q("file://" + e.path)} site="local"')
+    if plan.unneeded:
+        # Not kept and not needed (#775): listed so Pegasus drops the step
+        # that made them. The path does not exist on purpose.
+        lines.append("# Not kept, and read by no step this run runs:")
+        absent = os.path.join(os.path.abspath(rc_dir), "not-kept")
+        for lfn in plan.unneeded:
+            lines.append(f'{_q(lfn)} {_q("file://" + os.path.join(absent, lfn))} site="local"')
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
