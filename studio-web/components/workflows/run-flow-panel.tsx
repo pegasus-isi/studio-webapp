@@ -36,7 +36,7 @@ import {
 import { GlossaryTerm } from "@/components/ui/glossary-term";
 import { AppLink } from "@/components/layout/app-link";
 import { useWorkflowStore } from "@/lib/stores/workflow-store";
-import { cn } from "@/lib/utils";
+import { cn, formatBytes } from "@/lib/utils";
 import {
   ParamField,
   buildArgs,
@@ -259,7 +259,7 @@ function RerunPreviewNote({ preview }: { preview: RerunPreview }) {
           {preview.missing.length === 1
             ? `${preview.missing[0].file} wasn't kept`
             : `${preview.missing.length} files these steps need weren't kept`}{" "}
-          (only files copied to the output folder are), so{" "}
+          (it stayed in scratch, which this project doesn&apos;t keep), so{" "}
           {Array.from(new Set(preview.missing.map((m) => m.step))).join(", ")} runs
           again too.
         </p>
@@ -316,6 +316,22 @@ export function RunFlowPanel({
     // 404 until the workflow is generated; nothing to offer then.
     retry: false,
   }).data?.steps ?? [];
+  // Keep intermediate files for re-runs (#683): per project, saved, hosted only.
+  const queryClientForKeep = useQueryClient();
+  const keepState = useQuery({
+    queryKey: ["intermediates", projectId],
+    queryFn: () => api.getIntermediates(projectId),
+    staleTime: 30_000,
+    retry: false,
+  }).data;
+  const saveKeep = useMutation({
+    mutationFn: (keep: boolean) => api.setIntermediates(projectId, keep),
+    onSuccess: (data) => {
+      queryClientForKeep.setQueryData(["intermediates", projectId], data);
+      // What a re-run can reuse may have just changed.
+      queryClientForKeep.invalidateQueries({ queryKey: ["rerun-preview", projectId] });
+    },
+  });
   const rerunPreview = useQuery({
     queryKey: ["rerun-preview", projectId, startFrom],
     queryFn: () => api.getRerunPreview(projectId, startFrom),
@@ -1036,14 +1052,45 @@ export function RunFlowPanel({
           </div>
         )}
 
-        {/* What pressing Run will actually do. A non-specialist has no way to
-            predict the consequences of a form they only half understand, and
-            "it started something on a cluster" is a bad moment to find out.
-            Values only — no flags, no command line. */}
-        {/* Only when it says something the form doesn't show at a glance:
-            a changed setting (Settings start collapsed) or the GPU note. With
-            every default left, the one row left would repeat the choice
-            selected just above it (2026-11 feedback). */}
+        {/* Keep intermediate files (#683). Re-running from a middle step
+            needs the files earlier steps made but didn't copy out, which
+            Pegasus deletes during the run. Off by default: the homes share
+            one disk with no per-user quota. */}
+        {!running && keepState?.available && (
+          <div className="mt-4">
+            <label className="flex items-start gap-2 text-sm text-fg">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={keepState.enabled}
+                disabled={saveKeep.isPending}
+                onChange={(e) => saveKeep.mutate(e.target.checked)}
+              />
+              <span>
+                Keep intermediate files for re-runs
+                <span className="block text-xs text-fgmuted">
+                  So a later run can start from a middle step. Only the copies a
+                  re-run would use are kept, for up to 30 days without a run.
+                </span>
+              </span>
+            </label>
+            {keepState.kept && (
+              <p className="mt-1 pl-6 text-xs text-fgmuted">
+                Kept from {keepState.kept.runs.join(", ")}, {formatBytes(keepState.kept.bytes)}
+                {keepState.enabled
+                  ? `, cleared after ${new Date(keepState.kept.expires_at).toLocaleDateString()} if no run`
+                  : ", removed shortly"}
+                .
+              </p>
+            )}
+            {saveKeep.isError && (
+              <p className="mt-1 pl-6 text-xs text-red-600 dark:text-red-400">
+                {(saveKeep.error as Error).message}
+              </p>
+            )}
+          </div>
+        )}
+
         {missingSecrets.length > 0 && (
           <div className="mt-5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300">
             <p className="font-medium">
