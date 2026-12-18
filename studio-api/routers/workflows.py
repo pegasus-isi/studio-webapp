@@ -26,6 +26,7 @@ from services.execution_sites import (
     hide_managed_params,
     execution_sites,
     prime_hosted_catalog,
+    resolve_site,
 )
 from services.generator_introspect import PLAN_PARAMS, introspect_generator
 from services.procutil import communicate_or_kill
@@ -59,7 +60,9 @@ class GenerateRequest(BaseModel):
 class PlanRequest(BaseModel):
     """pegasus-plan options for Plan/Run."""
 
-    site: str = "condorpool"
+    # None plans against the site the Run form would preselect for the project
+    # (execution_sites.resolve_site), not a fixed "condorpool".
+    site: str | None = None
     output_site: str = "local"
     # Run action: the planned run dir (from a prior Plan) to submit via
     # pegasus-run. When omitted, the server locates the newest planned dir.
@@ -84,7 +87,8 @@ class RunFlowRequest(BaseModel):
     """
 
     args: list[str] = Field(default_factory=list)
-    site: str = "condorpool"
+    # None: the project's default site, as the Run form shows it.
+    site: str | None = None
     output_site: str = "local"
     # Rebuild the software environment even when it looks current. The default
     # skips an up-to-date image, which is the slowest avoidable step in a
@@ -577,6 +581,7 @@ async def start_run_flow(project_id: str, req: RunFlowRequest) -> dict:
     proj = next((p for p in projects if p["project_id"] == project_id), None)
     if not proj:
         raise HTTPException(status_code=404, detail=f"Project not found: {project_id}")
+    req.site = await resolve_site(proj["project_dir"], req.site)
 
     try:
         flow = manager.start(
@@ -796,7 +801,8 @@ async def plan_workflow(
             detail="No workflow YAML file found. Run generate first.",
         )
 
-    cmd = ["pegasus-plan", "-s", req.site, "-o", req.output_site]
+    site = await resolve_site(project_dir, req.site)
+    cmd = ["pegasus-plan", "-s", site, "-o", req.output_site]
     from services.execution_sites import plan_output_dir
 
     output_dir = plan_output_dir(project_dir, req.output_site)
@@ -921,7 +927,7 @@ async def submit_project(
     result = await run_planned_workflow(
         proj["project_dir"],
         run_dir=req.run_dir,
-        site=req.site,
+        site=await resolve_site(proj["project_dir"], req.site),
         output_site=req.output_site,
     )
     await _notify_run_started(result)
@@ -931,7 +937,9 @@ async def submit_project(
 @router.post("/submit")
 async def submit(
     workflow_dir: str = Query(..., description="Path to workflow directory"),
-    site: str = Query("condorpool", description="Execution site"),
+    site: str | None = Query(
+        None, description="Execution site; the project's default when omitted"
+    ),
     output_site: str = Query("local", description="Output site"),
 ) -> dict:
     """Plan and submit a Pegasus workflow."""
@@ -944,7 +952,9 @@ async def submit(
             detail=f"Workflow dir must be inside {WORKSPACE_ROOT}",
         )
 
-    result = await submit_workflow(resolved, site=site, output_site=output_site)
+    result = await submit_workflow(
+        resolved, site=await resolve_site(resolved, site), output_site=output_site
+    )
     await _notify_run_started(result)
     return result
 

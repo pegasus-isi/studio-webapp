@@ -349,6 +349,23 @@ async def prime_hosted_catalog(
     await site_config.catalog_text(hosted, site_config.series(version))
 
 
+async def resolve_site(project_dir: str, site: str | None) -> str:
+    """The execution site to plan against: the one asked for, else the one the
+    Run form would preselect for this project.
+
+    A request that names no site used to fall back to ``condorpool``. That is
+    Pegasus' built-in pool, which on a hosted install happens to reach the same
+    HTCondor pool as ``compute`` but without the site catalog Settings chose;
+    on a Slurm cluster it plans against a site nothing defines. Any client that
+    left the site out (a script, an older UI, the assistant) silently got that.
+    Resolving here gives every entry point the same answer as the form.
+    """
+    if site and site.strip():
+        return site.strip()
+    await prime_hosted_catalog(project_dir)
+    return str(execution_sites(project_dir)["default"])
+
+
 def project_hosted_catalog(project_dir: str) -> str | None:
     """A hosted catalog named in the project's own pegasus.properties.
 
