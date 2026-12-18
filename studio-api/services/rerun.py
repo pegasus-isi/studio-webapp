@@ -366,18 +366,8 @@ def prepare(project_dir: str, from_step: str, workflow_file: str) -> RerunPlan:
             f"This workflow has no step named {from_step!r}. Its steps are: {names}."
         )
     rerun = _downstream(jobs, start)
-
-    produced = produced_files(project_dir)
-    fresh = {lfn for j in rerun for lfn in jobs[j].outputs}
-    entries = [
-        produced[lfn]
-        for jid in _topological(jobs)
-        if jid not in rerun
-        for lfn in sorted(jobs[jid].outputs)
-        if lfn in produced and lfn not in fresh
-    ]
+    entries, dropped = _reuse(jobs, rerun, produced_files(project_dir))
     listed = {e.lfn for e in entries}
-    dropped = _simulate(jobs, rerun, listed)
     run = [j for j in _topological(jobs) if j not in dropped]
     reused = [j for j in _topological(jobs) if j in dropped]
 
@@ -400,6 +390,41 @@ def prepare(project_dir: str, from_step: str, workflow_file: str) -> RerunPlan:
         from_step=from_step, run=run, reused=reused, missing=missing,
         entries=entries, jobs=jobs,
     )
+
+
+def _reuse(
+    jobs: dict[str, Job], rerun: set[str], produced: dict[str, Produced]
+) -> tuple[list[Produced], set[str]]:
+    """The files a re-run of `rerun` would list for reuse, and the jobs dropped."""
+    fresh = {lfn for j in rerun for lfn in jobs[j].outputs}
+    entries = [
+        produced[lfn]
+        for jid in _topological(jobs)
+        if jid not in rerun
+        for lfn in sorted(jobs[jid].outputs)
+        if lfn in produced and lfn not in fresh
+    ]
+    return entries, _simulate(jobs, rerun, {e.lfn for e in entries})
+
+
+def can_reuse(project_dir: str, jobs: dict[str, Job]) -> bool:
+    """Whether starting from some step of `jobs` would skip at least one job.
+
+    The same estimate as prepare(), tried for every step, so the Run panel
+    offers Start from exactly when the preview would show something reused
+    (#772). Surviving files alone are not enough: the last step's output, or
+    files from an older version of the workflow, let no start point skip
+    anything.
+    """
+    produced = produced_files(project_dir)
+    if not produced:
+        return False
+    for step in steps(jobs):
+        start = {j.id for j in jobs.values() if j.name == step["name"]}
+        _entries, dropped = _reuse(jobs, _downstream(jobs, start), produced)
+        if dropped:
+            return True
+    return False
 
 
 def _simulate(jobs: dict[str, Job], rerun: set[str], listed: set[str]) -> set[str]:
