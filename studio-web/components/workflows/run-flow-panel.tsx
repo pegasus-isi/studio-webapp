@@ -315,11 +315,11 @@ export function RunFlowPanel({
     staleTime: 30_000,
     // 404 until the workflow is generated; nothing to offer then.
     retry: false,
-    // A run started from here, a terminal or the assistant finishes long
-    // after this panel loaded. Until something is reusable, look again now
-    // and then so Start from appears without leaving the page (#772).
-    refetchInterval: (q) =>
-      (q.state.data?.steps.length ?? 0) > 1 && !q.state.data?.reusable ? 60_000 : false,
+    // The workflow may be generated, and a run finish, from a terminal or
+    // the assistant long after this panel loaded. Until Start from has
+    // something to offer, look again now and then, including while the
+    // workflow does not exist yet (404, no data) or has a single step (#772).
+    refetchInterval: (q) => (q.state.data?.reusable ? false : 60_000),
   }).data;
   const workflowSteps = stepsQuery?.steps ?? [];
   // Before any run has left files to reuse, every start point runs every
