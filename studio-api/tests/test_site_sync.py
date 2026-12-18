@@ -162,3 +162,16 @@ def test_run_stops_before_generating_for_an_undefined_site(tmp_path, monkeypatch
     assert flow.state == "failed"
     assert flow.failure.stage == "plan" and "compute" in flow.failure.cause
     assert not os.path.exists(os.path.join(proj, "site.txt"))  # never generated
+
+
+def test_the_hosted_site_catalog_option_is_kept_out_of_the_run_form():
+    """Resources chooses the catalog (#770): a value typed into the form would
+    be written to the project's pegasus.properties and override it."""
+    from services.execution_sites import hide_managed_params
+
+    params = [
+        {"dest": "hosted_site_catalog", "flag": "--hosted-site-catalog"},
+        {"dest": "execution_site_name", "flag": "--execution-site-name"},
+        {"dest": "num_events", "flag": "--num-events"},
+    ]
+    assert [p["dest"] for p in hide_managed_params(params)] == ["num_events"]
